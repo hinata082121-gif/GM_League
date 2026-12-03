@@ -295,20 +295,19 @@ function getSuperCup(token, payload) {
  * あくまで参考表示。同一チームが両方の王者になることもあるため、
  * 実際の出場チームは主催者が選ぶ。
  *
+ * 前シーズンはシーズン名の番号で決める（_pastSeasons の先頭＝直近）。
+ * Seasons シートの行の並びで決めてはいけない。過去シーズンを後から
+ * 取り込むと並びが番号順でなくなり、Season16 の前が Season12 になった。
+ *
  * @param {string} token
  * @param {string} seasonId
  * @returns {Object|null}
  */
 function _superCupSuggestion(token, seasonId) {
-  var seasons = getSheetData("Seasons");
-  var idx = -1;
-  for (var i = 0; i < seasons.length; i++) {
-    if (_str(seasons[i].season_id) === seasonId) { idx = i; break; }
-  }
-  if (idx <= 0) return null;
+  var past = _pastSeasons(seasonId);
+  if (past.length === 0) return null;
 
-  var prev = _str(seasons[idx - 1].season_id);
-  var teamNames = _teamNameMap();
+  var prev = past[0].season_id;
 
   var leagueChampion = null;
   var st = getStandings(token, { season_id: prev, division: DIVISION_GM1 });
@@ -330,7 +329,7 @@ function _superCupSuggestion(token, seasonId) {
 
   return {
     prev_season_id: prev,
-    prev_season_name: _str(seasons[idx - 1].name),
+    prev_season_name: past[0].name,
     league_champion: leagueChampion,
     cup_champion: cupChampion,
     same_team: !!(leagueChampion && cupChampion && leagueChampion.team_id === cupChampion.team_id),
