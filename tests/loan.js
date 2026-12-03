@@ -71,7 +71,7 @@ t('借りた側には残らない', () => {
 
 t('引継ぎ先を指定しなければ戻さない', () => {
   const e = lend(env(), '全期期限付き');
-  const r = e.closeSeason('ORG', { season_id: 's1' });
+  const r = e.closeSeason('ORG', { season_id: 's1', no_next: true });
   eq(r.data.report.loans_returned, []);
   eq(rosters(e, 's2').length, 0);
 });

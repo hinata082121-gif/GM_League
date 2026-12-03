@@ -50,7 +50,7 @@ t('手数料の母数はそのシーズンの収支だけ', () => {
   // 次シーズンに先に入った補填金。手数料の母数に含めてはいけない
   e.adjustBudget('ORG', { season_id: 's2', team_id: 't_A', amount: 64000000 });
 
-  const r = e.closeSeason('ORG', { season_id: 's1' });
+  const r = e.closeSeason('ORG', { season_id: 's1', no_next: true });
   eq(r.ok, true);
 
   const fee = r.data.report.fees.find((f) => f.team_id === 't_A');
@@ -103,7 +103,7 @@ t('引継ぎ先を指定しなければ繰り越さない', () => {
   const e = feeEnv();
   e.adjustBudget('ORG', { season_id: 's1', team_id: 't_A', amount: 29000000 });
 
-  const r = e.closeSeason('ORG', { season_id: 's1' });
+  const r = e.closeSeason('ORG', { season_id: 's1', no_next: true });
   eq(r.data.report.carried_budget, []);
   eq(bal(e, 's1', 't_A'), 26000000);   // 手数料だけ引かれて残る
   eq(bal(e, 's2', 't_A'), 0);

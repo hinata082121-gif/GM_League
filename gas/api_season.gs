@@ -294,6 +294,7 @@ function getSeasonProgress(token, payload) {
       next_status: next,
       can_advance: !!next,
       can_close: status !== "終了" && !_hasBudgetReason(seasonId, REASON_SEASON_FEE),
+      carry_from: LATE_CARRY_STATUSES.indexOf(status) !== -1 ? _pendingCarryFrom(seasonId) : null,
       closed: _hasBudgetReason(seasonId, REASON_SEASON_FEE),
       applied: {
         season_prize: _hasBudgetReason(seasonId, REASON_SEASON_PRIZE),
@@ -427,7 +428,11 @@ function _expireRosters(seasonId, types, byExpires) {
  * 5. next_season_id があればアクティブチームのスカッドをコピー
  * 6. status を 終了 に
  *
- * payload: { season_id, next_season_id? }
+ * **引継ぎ先なしで終了するには no_next: true を明示する。** 次のシーズンを作る前に
+ * 押すと、スカッドと予算が移らないまま終わる（Season15 で起きた）。
+ * 移し損ねたときは carryOverLate で後から移せる。
+ *
+ * payload: { season_id, next_season_id?, no_next? }
  *
  * @param {string} token
  * @param {Object} payload
@@ -440,6 +445,13 @@ function closeSeason(token, payload) {
   var seasonId = _str(payload.season_id);
   var nextSeasonId = _str(payload.next_season_id);
   if (!seasonId) return { ok: false, error: "season_id は必須です。" };
+  if (!nextSeasonId && payload.no_next !== true) {
+    return {
+      ok: false,
+      error: "引継ぎ先のシーズンが指定されていません。次のシーズンを先に作成して選んでください" +
+        "（大会を終える場合だけ「引継ぎしない」を選びます）。",
+    };
+  }
 
   return withLock(function () {
     var season = findRow("Seasons", "season_id", seasonId);
@@ -625,9 +637,14 @@ function _carryOverRosters(seasonId, nextSeasonId, at, report) {
 
   _appendRowsBatch("Rosters", rows);
 
-  // 引き継いだチームは次シーズンでは「継続」扱いにする
+  // このシーズンにスカッドがあったチームだけ、次シーズンでは「継続」扱いにする。
+  // 次シーズンから参加する新規チームを継続にしてしまわないため
+  var hadSquad = {};
+  getSheetData("Rosters").forEach(function (r) {
+    if (_str(r.season_id) === seasonId) hadSquad[_str(r.team_id)] = true;
+  });
   Object.keys(activeTeamIds).forEach(function (tid) {
-    updateRow("Teams", "team_id", tid, { kind: "継続" });
+    if (hadSquad[tid]) updateRow("Teams", "team_id", tid, { kind: "継続" });
   });
 
   return rows.length;
@@ -1160,4 +1177,99 @@ function _returnLoanedPlayers(seasonId, nextSeasonId, at, report) {
   });
 
   _appendRowsBatch("Rosters", rows);
+}
+
+// =============================================================================
+// 後からの引継ぎ（終了処理を引継ぎ先なしで実行してしまったとき）
+// =============================================================================
+
+/**
+ * 前シーズンからの引継ぎが済んでいないかを調べる。
+ *
+ * 終了処理は引継ぎ先のシーズンが既にあるときしかスカッドと予算を移さない。
+ * 次のシーズンを作る前に終了処理を押すと、スカッドと予算が前のシーズンに残る
+ * （Season15 → Season16 で起きた）。そのときに画面で知らせて、後から移せるようにする。
+ *
+ * @param {string} seasonId 引継ぎ先（新しいシーズン）
+ * @returns {Object|null} 済んでいなければ { season_id, name }。済んでいれば null
+ */
+function _pendingCarryFrom(seasonId) {
+  var past = _pastSeasons(seasonId);
+  if (past.length === 0) return null;
+  var prev = findRow("Seasons", "season_id", past[0].season_id);
+  if (!prev || _str(prev.status) !== "終了") return null;
+  if (!_hasBudgetReason(past[0].season_id, REASON_SEASON_FEE)) return null;
+  if (_hasBudgetReason(past[0].season_id, REASON_CARRY_OUT)) return null;
+  if (_hasBudgetReason(seasonId, REASON_CARRY_IN)) return null;
+  return { season_id: past[0].season_id, name: past[0].name };
+}
+
+/** 後から引継ぎできる、引継ぎ先シーズンの status */
+var LATE_CARRY_STATUSES = ["準備中", "エントリー受付"];
+
+/**
+ * 終了済みのシーズンから、次のシーズンへスカッドと予算を引き継ぐ。主催者専用。
+ *
+ * closeSeason の「5. 次シーズンへ引継ぎ」だけを後から行う。賞金・手数料は
+ * 終了処理で済んでいるので触れない。スポンサーの罰則で放出した選手は
+ * 引継ぎから外し、新しいシーズンのオークションに載せ直す
+ * （引継ぎ先が無かったので、終了処理では載せられていない）。
+ *
+ * payload: { season_id（引継ぎ先）, from_season_id（終了したシーズン） }
+ *
+ * @param {string} token
+ * @param {Object} payload
+ * @returns {{ ok: boolean, data?: Object, error?: string }}
+ */
+function carryOverLate(token, payload) {
+  var auth = _requireOrganizer(token);
+  if (!auth.ok) return auth;
+
+  var seasonId = _str(payload.season_id);
+  var fromId = _str(payload.from_season_id);
+  if (!seasonId || !fromId) return { ok: false, error: "season_id と from_season_id は必須です。" };
+
+  return withLock(function () {
+    var season = findRow("Seasons", "season_id", seasonId);
+    if (!season) return { ok: false, error: "シーズンが見つかりません。" };
+    if (LATE_CARRY_STATUSES.indexOf(_str(season.status)) === -1) {
+      return { ok: false, error: "引継ぎは引継ぎ先が「準備中」「エントリー受付」のあいだだけです（現在: " + _str(season.status) + "）。" };
+    }
+
+    var pending = _pendingCarryFrom(seasonId);
+    if (!pending) {
+      return { ok: false, error: "前シーズンからの引継ぎは済んでいるか、前シーズンの終了処理がまだです。" };
+    }
+    if (pending.season_id !== fromId) {
+      return { ok: false, error: "引き継げるのは直前のシーズン（" + pending.name + "）からだけです。" };
+    }
+
+    var at = now();
+    var report = {
+      carried: 0, dropped_ineligible: [], carried_budget: [], loans_returned: [],
+      sponsor_releases: [], released: [],
+    };
+
+    // スポンサーの罰則で放出した選手（終了処理の判定結果から引き直す）
+    var sponsors = {};
+    _sponsorsOf(fromId).forEach(function (s) { sponsors[s.sponsor_id] = s; });
+    _contractsOf(fromId).forEach(function (c) {
+      if (_str(c.result) !== SPONSOR_RESULT_MISS) return;
+      var sp = sponsors[_str(c.sponsor_id)];
+      if (!sp || !sp.penalty_release) return;
+      var teamId = _str(c.team_id);
+      var top = _teamTopScorer(fromId, teamId);
+      if (!top.player) return;
+      report.sponsor_releases.push({ team_id: teamId, player_id: top.player.player_id });
+      _addToAuctionPool(seasonId, top.player.player_id, teamId,
+        AUCTION_REASON_SPONSOR + "・" + sp.name, fromId, at);
+      report.released.push({ team_id: teamId, name: top.player.name });
+    });
+
+    report.carried = _carryOverRosters(fromId, seasonId, at, report);
+    _returnLoanedPlayers(fromId, seasonId, at, report);
+    _carryOverBudget(fromId, seasonId, at, report);
+
+    return { ok: true, data: { season_id: seasonId, from_season_id: fromId, report: report } };
+  });
 }

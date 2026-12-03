@@ -6882,6 +6882,17 @@ function renderSeasonStatusBox() {
       <span class="stat-value stat-sm">${done ? '<span class="tag-ok">計上済</span>' : '<span class="tag-none">未</span>'}</span>
     </div>`;
 
+  // 前シーズンの終了処理を引継ぎ先なしで実行していたら、ここから後で移す
+  const carry = d.carry_from ? `
+    <div class="msg-error">
+      <p><strong>${esc(d.carry_from.name)} からのスカッドと予算の引継ぎがまだです。</strong>
+      ${esc(d.carry_from.name)} の終了処理を、このシーズンを作る前（引継ぎ先なし）で実行したためです。</p>
+      <div class="form-actions">
+        <button type="button" id="sp-carry-late" class="btn btn-primary">${esc(d.carry_from.name)} から引き継ぐ</button>
+        <span id="sp-carry-result" class="form-msg"></span>
+      </div>
+    </div>` : '';
+
   const nextLine = d.can_advance
     ? '<strong>' + esc(d.next_status) + '</strong> へ進めます'
     : (d.closed ? '終了済みです' : 'これ以上は進められません（終了処理へ）');
@@ -6905,8 +6916,41 @@ function renderSeasonStatusBox() {
       進行順: ${d.statuses.join(' → ')}
     </p>`;
 
+  if (carry) box.insertAdjacentHTML('afterbegin', carry);
+  const cl = document.getElementById('sp-carry-late');
+  if (cl) cl.onclick = onCarryOverLate;
+
   document.getElementById('sp-advance').disabled = !d.can_advance;
   document.getElementById('sp-close').disabled = !d.can_close;
+}
+
+/**
+ * 終了済みの前シーズンから、スカッドと予算を後で引き継ぐ。
+ */
+async function onCarryOverLate() {
+  const d = seasonProgress;
+  const from = d.carry_from;
+  if (!confirm(from.name + ' のスカッドと予算を「' + d.season_name + '」へ引き継ぎます。\n\n' +
+      '・在籍中の選手をコピー（大会対象外は除く）\n・期限付きで出ていた選手を戻す\n・残予算を繰越\n\n' +
+      '取り消せません。実行しますか？')) return;
+
+  const btn = document.getElementById('sp-carry-late');
+  btn.disabled = true;
+  setResult('sp-carry-result', true, '実行中...');
+
+  const res = await callApi('carryOverLate', { season_id: d.season_id, from_season_id: from.season_id });
+  if (!res.ok) {
+    await loadSeasonAdmin();
+    setResult('sp-result', false, '引き継げません: ' + res.error);
+    return;
+  }
+  const r = res.data.report;
+  await loadSeasonAdmin();
+  setResult('sp-result', true,
+    from.name + ' から引き継ぎました: 選手 ' + r.carried + ' 名・繰越 ' + r.carried_budget.length + ' チーム' +
+    (r.loans_returned.length ? '・期限付きから復帰 ' + r.loans_returned.length + ' 名' : '') +
+    (r.dropped_ineligible.length ? '・大会対象外で除外 ' + r.dropped_ineligible.length + ' 名' : '') +
+    (r.released.length ? '・スポンサー罰則でオークションへ ' + r.released.map((x) => x.name).join('・') : ''));
 }
 
 /**
@@ -6953,6 +6997,13 @@ async function onCloseSeason() {
   const nextId = nextSel.value;
   const nextName = nextId ? nextSel.options[nextSel.selectedIndex].text : 'なし';
 
+  // 引継ぎ先なしはスカッドと予算が移らない。大会を終えるとき以外は選ばない
+  if (!nextId && !confirm(
+    '引継ぎ先が「引継ぎしない」になっています。\n\n' +
+    'このまま終了すると、スカッドと予算は次のシーズンへ移りません。\n' +
+    '次のシーズンがある場合は、先にシーズンを作成して引継ぎ先に選んでください。\n\n' +
+    '大会をこれで終える場合だけ OK を押してください。')) return;
+
   const msg =
     'シーズン「' + d.season_name + '」を終了します。\n\n' +
     '・順位賞金と得点王賞金を計上\n' +
@@ -6970,6 +7021,7 @@ async function onCloseSeason() {
   const res = await callApi('closeSeason', {
     season_id: d.season_id,
     next_season_id: nextId,
+    no_next: !nextId,
   });
 
   if (!res.ok) {

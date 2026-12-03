@@ -195,7 +195,7 @@ t('主催者が契約を取り消すと契約金も戻る', () => {
 // ---- ノルマ判定（リーグ順位） -----------------------------------------------
 
 function closeWith(e) {
-  return e.closeSeason('ORG', { season_id: 's1' });
+  return e.closeSeason('ORG', { season_id: 's1', no_next: true });
 }
 
 t('順位ノルマを達成すれば罰金なし', () => {

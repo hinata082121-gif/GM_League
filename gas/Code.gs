@@ -267,6 +267,9 @@ function _route(action, token, payload) {
     case "confirmCarryover":
       return confirmCarryover(token, payload);
 
+    case "carryOverLate":
+      return carryOverLate(token, payload);
+
     case "cancelCarryover":
       return cancelCarryover(token, payload);
 

@@ -55,7 +55,7 @@ function full(e) {
   return e;
 }
 
-const results = (e) => e.closeSeason('ORG', { season_id: 's1' }).data.report.sponsor_results;
+const results = (e) => e.closeSeason('ORG', { season_id: 's1', no_next: true }).data.report.sponsor_results;
 
 t('片方だけ達成でも達成になる', () => {
   const e = full(env());
