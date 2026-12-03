@@ -1964,7 +1964,11 @@ function renderEntryStatusBox() {
   }[d.entry_status] || 'tag-none';
 
   let notice = '';
-  if (d.season_status !== 'エントリー受付') {
+  if (d.team_kind === '継続') {
+    notice = d.entry_status === '承認'
+      ? '<p class="msg-ok">スカッドの引継ぎは主催者が確定済みです。</p>'
+      : '<p class="muted">継続チームのスカッド引継ぎは主催者が確定します。参加者の提出は不要です。</p>';
+  } else if (d.season_status !== 'エントリー受付') {
     notice =
       '<p class="msg-error">このシーズンは現在「' + esc(d.season_status) +
       '」のため提出できません。エントリー受付中のみ提出できます。</p>';
@@ -2006,19 +2010,31 @@ function renderEntryPicker() {
   const editable = d.can_submit;
 
   if (d.team_kind === '継続') {
+    const orgActions = d.can_confirm_carryover || d.can_cancel_carryover ? `
+      <div class="form-actions">
+        ${d.can_confirm_carryover ? '<button type="button" id="en-carry" class="btn btn-primary">引継ぎを確定する</button>' : ''}
+        ${d.can_cancel_carryover ? '<button type="button" id="en-carry-cancel" class="btn btn-secondary btn-sm">確定を取り消す</button>' : ''}
+        <span id="en-result" class="form-msg"></span>
+      </div>` : '';
     box.innerHTML = `
       <h3 class="sub-head">引継ぎスカッドの確認</h3>
       <p class="muted">
         継続チームは前シーズンのスカッドをそのまま引き継ぎます（現在 ${d.selected_count} 名）。
-        内容は「チーム閲覧」で確認できます。
-      </p>
-      <div class="form-actions">
-        <button type="button" id="en-submit" class="btn btn-primary" ${editable ? '' : 'disabled'}>
-          この内容で提出する
-        </button>
-        <span id="en-result" class="form-msg"></span>
-      </div>`;
-    document.getElementById('en-submit').onclick = onSubmitEntry;
+        内容は「チーム閲覧」で確認できます。確定は主催者が行います。
+      </p>${orgActions}`;
+    const run = async (action, label) => {
+      setResult('en-result', true, label + '中...');
+      const res = await callApi(action, { season_id: d.season_id, team_id: d.team_id });
+      if (!res.ok) {
+        setResult('en-result', false, label + 'できません: ' + res.error);
+        return;
+      }
+      await loadEntryStatus();
+    };
+    const c1 = document.getElementById('en-carry');
+    if (c1) c1.onclick = () => run('confirmCarryover', '確定');
+    const c2 = document.getElementById('en-carry-cancel');
+    if (c2) c2.onclick = () => run('cancelCarryover', '取消');
     return;
   }
 
@@ -2243,9 +2259,15 @@ async function loadApprovalList() {
     差戻: 'tag-ng',
   };
 
+  // 継続チームは参加者が提出しない。主催者が引継ぎを確定する（準備中から）
   const rows = res.data
     .map((e) => {
       const canAct = e.status === '提出済';
+      const ops = e.kind === '継続' && !canAct
+        ? `<button class="btn btn-sm btn-primary ap-carry" data-team="${esc(e.team_id)}" ${e.can_confirm ? '' : 'disabled'}>引継ぎ確定</button>
+          <button class="btn btn-sm btn-secondary ap-carry-cancel" data-team="${esc(e.team_id)}" ${e.can_cancel ? '' : 'disabled'}>確定を取消</button>`
+        : `<button class="btn btn-sm btn-primary ap-approve" data-team="${esc(e.team_id)}" ${canAct ? '' : 'disabled'}>承認</button>
+          <button class="btn btn-sm btn-secondary ap-reject" data-team="${esc(e.team_id)}" ${canAct ? '' : 'disabled'}>差戻</button>`;
       return `
       <tr>
         <td>${esc(e.team_name)}</td>
@@ -2254,15 +2276,21 @@ async function loadApprovalList() {
         <td class="num">${e.count}</td>
         <td class="num muted">${e.pending}</td>
         <td class="num muted">${e.active}</td>
-        <td>
-          <button class="btn btn-sm btn-primary ap-approve" data-team="${esc(e.team_id)}" ${canAct ? '' : 'disabled'}>承認</button>
-          <button class="btn btn-sm btn-secondary ap-reject" data-team="${esc(e.team_id)}" ${canAct ? '' : 'disabled'}>差戻</button>
-        </td>
+        <td>${ops}</td>
       </tr>`;
     })
     .join('');
 
-  box.innerHTML = `
+  const carryLeft = res.data.filter((e) => e.can_confirm).length;
+  const bulk = res.data.some((e) => e.kind === '継続') ? `
+    <div class="form-actions">
+      <button type="button" id="ap-carry-all" class="btn btn-primary" ${carryLeft > 0 ? '' : 'disabled'}>
+        継続チームの引継ぎをまとめて確定（未確定 ${carryLeft} チーム）
+      </button>
+      <span class="muted note-sm">継続チームは参加者の提出なしで、主催者が確定します（「準備中」「エントリー受付」のあいだ）。</span>
+    </div>` : '';
+
+  box.innerHTML = `${bulk}
     <div class="table-wrap">
       <table class="data-table">
         <thead>
@@ -2283,6 +2311,37 @@ async function loadApprovalList() {
   box.querySelectorAll('.ap-reject').forEach((b) => {
     b.onclick = () => onApprovalAction('rejectEntryList', b.dataset.team, '差戻');
   });
+  box.querySelectorAll('.ap-carry').forEach((b) => {
+    b.onclick = () => onApprovalAction('confirmCarryover', b.dataset.team, '引継ぎを確定');
+  });
+  box.querySelectorAll('.ap-carry-cancel').forEach((b) => {
+    b.onclick = () => onApprovalAction('cancelCarryover', b.dataset.team, '確定を取消');
+  });
+  const all = document.getElementById('ap-carry-all');
+  if (all) all.onclick = () => onConfirmAllCarryover(seasonId, carryLeft);
+}
+
+/**
+ * 未確定の継続チームの引継ぎをまとめて確定する。
+ * 人数が範囲外のチームは確定せず、理由を出す。
+ */
+async function onConfirmAllCarryover(seasonId, n) {
+  if (!confirm('未確定の継続チーム ' + n + ' チームの引継ぎを確定します。よろしいですか？')) return;
+  const btn = document.getElementById('ap-carry-all');
+  btn.disabled = true;
+  setResult('ap-result', true, '確定中...');
+
+  const res = await callApi('confirmCarryover', { season_id: seasonId });
+  if (!res.ok) {
+    btn.disabled = false;
+    setResult('ap-result', false, '確定できません: ' + res.error);
+    return;
+  }
+  const skipped = res.data.skipped.filter((s) => s.reason !== '確定済みです');
+  await loadApprovalList();
+  setResult('ap-result', skipped.length === 0,
+    res.data.confirmed.length + ' チームの引継ぎを確定しました。' +
+    (skipped.length ? ' 確定できなかったチーム: ' + skipped.map((s) => s.team_name + '（' + s.reason + '）').join(' / ') : ''));
 }
 
 /**

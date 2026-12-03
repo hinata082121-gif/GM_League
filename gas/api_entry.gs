@@ -9,11 +9,14 @@
  *   listEntryLists    — 全チームの提出状況
  *   approveEntryList  — 承認（Rosters を 在籍 に）
  *   rejectEntryList   — 差戻（申請中の Rosters を削除）
+ *   confirmCarryover  — 継続チームの引継ぎを確定（準備中から。参加者は提出しない）
+ *   cancelCarryover   — 引継ぎの確定を取り消す
  *
  * 検証ルールは SPEC.md §7.1.5。要点:
  *   - シーズン status が エントリー受付 であること
  *   - 新規チームは new_team_entry_count（=28）ちょうど
- *   - 継続チームは squad_min〜squad_max の範囲
+ *   - 継続チームは参加者が提出しない。主催者が confirmCarryover で確定する
+ *     （squad_min〜squad_max の範囲を確認）
  *   - eligible=false の選手は不可
  *   - リスト内の重複不可
  *   - 他チームが同シーズンで確保済み（申請中/在籍）の選手は不可
@@ -73,6 +76,7 @@ function getEntryStatus(token, payload) {
 
   var access = _checkTeamAccess(user, teamId);
   if (!access.ok) return access;
+  var isOrg = user.role === "organizer";
 
   var season = findRow("Seasons", "season_id", seasonId);
   if (!season) return { ok: false, error: "シーズンが見つかりません: " + seasonId };
@@ -151,7 +155,11 @@ function getEntryStatus(token, payload) {
       team_kind:      kind,
       entry_status:   entryStatus,
       submitted_at:   entry ? _iso(entry.submitted_at) : "",
-      can_submit:     seasonStatus === SEASON_ENTRY_OPEN && entryStatus !== ENTRY_APPROVED,
+      can_submit:     kind !== "継続" && seasonStatus === SEASON_ENTRY_OPEN && entryStatus !== ENTRY_APPROVED,
+      can_confirm_carryover: isOrg && kind === "継続" && entryStatus !== ENTRY_APPROVED &&
+        CARRYOVER_CONFIRM_STATUSES.indexOf(seasonStatus) !== -1,
+      can_cancel_carryover: isOrg && kind === "継続" && entryStatus === ENTRY_APPROVED &&
+        CARRYOVER_CONFIRM_STATUSES.indexOf(seasonStatus) !== -1,
       required:       required,
       selected_ids:   Object.keys(myIds),
       selected_count: mine.length,
@@ -261,6 +269,9 @@ function listEntryLists(token, payload) {
   var seasonId = _str(payload.season_id);
   if (!seasonId) return { ok: false, error: "season_id は必須です。" };
 
+  var season = findRow("Seasons", "season_id", seasonId);
+  var carryOpen = !!season && CARRYOVER_CONFIRM_STATUSES.indexOf(_str(season.status)) !== -1;
+
   // シーズン内の Rosters をチーム別に数える
   var counts = {};
   getSheetData("Rosters").forEach(function (r) {
@@ -286,16 +297,20 @@ function listEntryLists(token, payload) {
       var tid = _str(t.team_id);
       var e = entries[tid];
       var c = counts[tid] || { pending: 0, active: 0 };
+      var status = e ? _str(e.status) : ENTRY_NONE;
+      var cont = _str(t.kind) === "継続";
 
       return {
         team_id:      tid,
         team_name:    _str(t.name),
         kind:         _str(t.kind),
-        status:       e ? _str(e.status) : ENTRY_NONE,
+        status:       status,
         count:        e ? _num(e.count) : 0,
         submitted_at: e ? _iso(e.submitted_at) : "",
         pending:      c.pending,
         active:       c.active,
+        can_confirm:  cont && carryOpen && status !== ENTRY_APPROVED,
+        can_cancel:   cont && carryOpen && status === ENTRY_APPROVED,
       };
     });
 
@@ -310,7 +325,7 @@ function listEntryLists(token, payload) {
  * エントリーリストを提出する。
  *
  * 新規チーム: player_ids を受け取り、検証して Rosters に status=申請中 で保存。
- * 継続チーム: player_ids は無視し、引継ぎ済みの在籍スカッドの人数だけ検証する。
+ * 継続チーム: 受け付けない。引継ぎは主催者が confirmCarryover で確定する。
  *
  * payload: { season_id: string, team_id?: string, player_ids: string[] }
  *
@@ -354,8 +369,12 @@ function submitEntryList(token, payload) {
       return { ok: false, error: "既に承認済みのため再提出できません。" };
     }
 
+    // 継続チームは参加者が提出しない。引継ぎは主催者が確定する
     if (kind === "継続") {
-      return _submitContinuingTeam(seasonId, teamId, entry);
+      return {
+        ok: false,
+        error: "継続チームのスカッド引継ぎは主催者が確定します。提出は不要です。",
+      };
     }
     return _submitNewTeam(seasonId, teamId, playerIds, entry);
   });
@@ -506,42 +525,6 @@ function _submitNewTeam(seasonId, teamId, playerIds, entry) {
     ok: true,
     data: { team_id: teamId, count: ids.length, status: ENTRY_SUBMITTED },
   };
-}
-
-/**
- * 継続チームのエントリー提出。
- * 引継ぎ済みの在籍スカッドの人数が範囲内かだけを確認する。
- *
- * @param {string} seasonId
- * @param {string} teamId
- * @param {Object|null} entry
- * @returns {{ ok: boolean, data?: Object, error?: string }}
- */
-function _submitContinuingTeam(seasonId, teamId, entry) {
-  var squadMin = getConfigNum("squad_min", 22);
-  var squadMax = getConfigNum("squad_max", 35);
-
-  var count = 0;
-  getSheetData("Rosters").forEach(function (r) {
-    if (_str(r.season_id) !== seasonId) return;
-    if (_str(r.team_id) !== teamId) return;
-    var st = _str(r.status);
-    if (st === ROSTER_PENDING || st === ROSTER_ACTIVE) count++;
-  });
-
-  if (count < squadMin || count > squadMax) {
-    return {
-      ok: false,
-      error:
-        "引継ぎスカッドが " + squadMin + "〜" + squadMax +
-        " 名の範囲外です（現在 " + count + " 名）。主催者に連絡してください。",
-    };
-  }
-
-  var stamp = now();
-  _upsertEntryList(seasonId, teamId, count, ENTRY_SUBMITTED, stamp, entry);
-
-  return { ok: true, data: { team_id: teamId, count: count, status: ENTRY_SUBMITTED } };
 }
 
 /**
@@ -811,4 +794,155 @@ function _setPendingRostersActive(seasonId, teamId) {
     }
   }
   return changed;
+}
+
+// =============================================================================
+// 継続チームの引継ぎ確定（主催者専用）
+// =============================================================================
+
+/**
+ * 継続チームの引継ぎを主催者が確定できるシーズン status。
+ * 引継ぎスカッドは前シーズンの終了処理で入っているので、準備中から確定できる。
+ */
+var CARRYOVER_CONFIRM_STATUSES = ["準備中", SEASON_ENTRY_OPEN];
+
+/**
+ * 継続チームの在籍人数。
+ *
+ * @param {string} seasonId
+ * @param {string} teamId
+ * @returns {number}
+ */
+function _carryoverCount(seasonId, teamId) {
+  var n = 0;
+  getSheetData("Rosters").forEach(function (r) {
+    if (_str(r.season_id) !== seasonId) return;
+    if (_str(r.team_id) !== teamId) return;
+    if (_str(r.status) === ROSTER_ACTIVE) n++;
+  });
+  return n;
+}
+
+/**
+ * 引継ぎの確定・取消をしてよい状態か。
+ *
+ * @param {Object} season
+ * @returns {string} だめなら理由。よければ空文字
+ */
+function _carryoverStatusError(season) {
+  var st = _str(season.status);
+  if (CARRYOVER_CONFIRM_STATUSES.indexOf(st) !== -1) return "";
+  return "引継ぎの確定は「準備中」「エントリー受付」のあいだだけです（現在の状態: " + st + "）。";
+}
+
+/**
+ * 継続チームのスカッド引継ぎを確定する。主催者専用。
+ *
+ * 継続チームは参加者が提出しない。前シーズンの終了処理で在籍が入っているので、
+ * 主催者が人数を確かめて EntryLists を承認にする。
+ * team_id を省くと、未確定の継続チームをまとめて確定する。
+ * 人数が squad_min〜squad_max の外のチームは確定せず、理由を返す。
+ *
+ * payload: { season_id, team_id? }
+ *
+ * @param {string} token
+ * @param {Object} payload
+ * @returns {{ ok: boolean, data?: Object, error?: string }}
+ */
+function confirmCarryover(token, payload) {
+  var auth = _requireOrganizer(token);
+  if (!auth.ok) return auth;
+
+  var seasonId = _str(payload.season_id);
+  var teamId = _str(payload.team_id);
+  if (!seasonId) return { ok: false, error: "season_id は必須です。" };
+
+  return withLock(function () {
+    var season = findRow("Seasons", "season_id", seasonId);
+    if (!season) return { ok: false, error: "シーズンが見つかりません。" };
+    var stErr = _carryoverStatusError(season);
+    if (stErr) return { ok: false, error: stErr };
+
+    var targets;
+    if (teamId) {
+      var team = findRow("Teams", "team_id", teamId);
+      if (!team) return { ok: false, error: "チームが見つかりません。" };
+      if (_str(team.kind) !== "継続") {
+        return { ok: false, error: _str(team.name) + " は継続チームではありません。新規チームはエントリーリストの提出と承認で確定します。" };
+      }
+      targets = [team];
+    } else {
+      targets = getSheetData("Teams").filter(function (t) {
+        return _toBool(t.active) && _str(t.kind) === "継続";
+      });
+    }
+
+    var squadMin = getConfigNum("squad_min", 22);
+    var squadMax = getConfigNum("squad_max", 35);
+    var stamp = now();
+    var confirmed = [];
+    var skipped = [];
+
+    targets.forEach(function (t) {
+      var tid = _str(t.team_id);
+      var name = _str(t.name);
+      var entry = _findEntryList(seasonId, tid);
+      if (entry && _str(entry.status) === ENTRY_APPROVED) {
+        skipped.push({ team_id: tid, team_name: name, reason: "確定済みです" });
+        return;
+      }
+      var count = _carryoverCount(seasonId, tid);
+      if (count < squadMin || count > squadMax) {
+        skipped.push({
+          team_id: tid, team_name: name,
+          reason: "スカッドが " + squadMin + "〜" + squadMax + " 名の範囲外です（" + count + " 名）",
+        });
+        return;
+      }
+      _upsertEntryList(seasonId, tid, count, ENTRY_APPROVED, stamp, entry);
+      confirmed.push({ team_id: tid, team_name: name, count: count });
+    });
+
+    if (teamId && confirmed.length === 0) {
+      return { ok: false, error: skipped[0].team_name + ": " + skipped[0].reason + "。" };
+    }
+    return { ok: true, data: { confirmed: confirmed, skipped: skipped } };
+  });
+}
+
+/**
+ * 継続チームの引継ぎの確定を取り消す（未確定に戻す）。主催者専用。
+ * 在籍には触れない。確定の押し間違いを戻すためのもの。
+ *
+ * payload: { season_id, team_id }
+ *
+ * @param {string} token
+ * @param {Object} payload
+ * @returns {{ ok: boolean, data?: Object, error?: string }}
+ */
+function cancelCarryover(token, payload) {
+  var auth = _requireOrganizer(token);
+  if (!auth.ok) return auth;
+
+  var seasonId = _str(payload.season_id);
+  var teamId = _str(payload.team_id);
+  if (!seasonId || !teamId) return { ok: false, error: "season_id と team_id は必須です。" };
+
+  return withLock(function () {
+    var season = findRow("Seasons", "season_id", seasonId);
+    if (!season) return { ok: false, error: "シーズンが見つかりません。" };
+    var stErr = _carryoverStatusError(season);
+    if (stErr) return { ok: false, error: stErr.replace("確定は", "確定の取消は") };
+
+    var team = findRow("Teams", "team_id", teamId);
+    if (!team) return { ok: false, error: "チームが見つかりません。" };
+    if (_str(team.kind) !== "継続") return { ok: false, error: "継続チームではありません。" };
+
+    var entry = _findEntryList(seasonId, teamId);
+    if (!entry || _str(entry.status) !== ENTRY_APPROVED) {
+      return { ok: false, error: "このチームの引継ぎはまだ確定していません。" };
+    }
+    _upsertEntryList(seasonId, teamId, 0, ENTRY_NONE, now(), entry);
+    return { ok: true, data: { team_id: teamId, status: ENTRY_NONE } };
+  });
 }

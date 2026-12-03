@@ -264,6 +264,12 @@ function _route(action, token, payload) {
     case "listEntryLists":
       return listEntryLists(token, payload);
 
+    case "confirmCarryover":
+      return confirmCarryover(token, payload);
+
+    case "cancelCarryover":
+      return cancelCarryover(token, payload);
+
     case "approveEntryList":
       return approveEntryList(token, payload);
 

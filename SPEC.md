@@ -845,7 +845,10 @@ GM1・GM2 合同で開催する。ディビジョンによる賞金差はない�
 - 対象チームが自チームであること（organizer は全許可）。
 - 既に `承認` 済みのエントリーは再提出不可（差戻・未提出・提出済のみ再提出可）。
 - 新規チーム（kind=新規）：人数は `new_team_entry_count`（=28）ちょうど。
-- 継続チーム（kind=継続）：引継ぎ済みスカッドの人数が `squad_min`〜`squad_max` の範囲内。
+- 継続チーム（kind=継続）：**参加者は提出しない**（submitEntryList は断る）。前シーズンの終了処理で在籍が入っているので、
+  主催者が `confirmCarryover` で確定する。確定できるのはシーズンが「準備中」「エントリー受付」のあいだで、
+  在籍の人数が `squad_min`〜`squad_max` の範囲内のときだけ。EntryLists を直接 `承認` にする（提出済を経ない）。
+  `cancelCarryover` で未提出に戻せる（在籍には触れない）。
 - 選手はすべて Players に実在し、`eligible=true` であること。
 - リスト内に同一選手の重複がないこと。
 - **他チームが同一シーズンで既に確保（`申請中` または `在籍`）している選手を含まないこと。**
@@ -1111,6 +1114,7 @@ open = windowN_open_at。判定はすべて GAS の `now()` で行う。
 - listSeasonStatuses / setSeasonStatus — シーズン状態の選択肢取得と切替（Phase 2 で先行実装）。
   Phase 7 の `advanceSeason`（順方向の遷移＋付随処理）を実装後は巻き戻し用として残す。
 - approveEntryList / rejectEntryList — エントリー承認（Rosters を 在籍 に）／差戻（申請中の行を削除）。
+- confirmCarryover / cancelCarryover — 継続チームの引継ぎ確定（team_id を省くと未確定の継続チームをまとめて）／取消。
 - approveTransfer / rejectTransfer — 移籍承認時に BudgetTx（買い手支出・売り手収入）を自動計上。
 - approveMatch / rejectMatch / correctMatch — 試合の承認・差戻・訂正。
 - addPenalty — 罰金計上。
