@@ -573,7 +573,11 @@ function closeSeason(token, payload) {
  */
 function _carryOverRosters(seasonId, nextSeasonId, at, report) {
   var activeTeamIds = {};
-  _activeTeams().forEach(function (t) { activeTeamIds[_str(t.team_id)] = true; });
+  var fresh = _freshStartTeams(nextSeasonId);
+  _activeTeams().forEach(function (t) {
+    var tid = _str(t.team_id);
+    if (!fresh[tid]) activeTeamIds[tid] = true;
+  });
 
   // 大会対象外になった選手を引く
   var ineligible = {};
@@ -1071,9 +1075,11 @@ function _carryOverBudget(seasonId, nextSeasonId, at, report) {
 
   var teamNames = _teamNameMap();
   if (!report.carried_budget) report.carried_budget = [];
+  var fresh = _freshStartTeams(nextSeasonId);
 
   _activeTeams().forEach(function (t) {
     var tid = _str(t.team_id);
+    if (fresh[tid]) return;
     var bal = Math.round(balances[tid] || 0);
     if (bal === 0) return;
 
@@ -1132,7 +1138,11 @@ function _returnLoanedPlayers(seasonId, nextSeasonId, at, report) {
   });
 
   var activeTeamIds = {};
-  _activeTeams().forEach(function (t) { activeTeamIds[_str(t.team_id)] = true; });
+  var fresh = _freshStartTeams(nextSeasonId);
+  _activeTeams().forEach(function (t) {
+    var tid = _str(t.team_id);
+    if (!fresh[tid]) activeTeamIds[tid] = true;
+  });
 
   var teamNames = _teamNameMap();
   var playerNames = {};
@@ -1271,5 +1281,90 @@ function carryOverLate(token, payload) {
     _carryOverBudget(fromId, seasonId, at, report);
 
     return { ok: true, data: { season_id: seasonId, from_season_id: fromId, report: report } };
+  });
+}
+
+/**
+ * 引継ぎ先のシーズンで「新規と同じ状態から始める」ことになったチーム。
+ *
+ * チーム変更（withdrawTeam）や、後任が完全新規で引き受けたチーム（approveSignup）は、
+ * スカッドと予算を持ち越さない決まり。引継ぎより先にリセットが済んでいると、
+ * 後から引き継いだときに旧クラブで集めた戦力と予算が戻ってしまう
+ * （Season16 で清水 → 川崎のチーム変更のあとに引き継ぎ、2億7,800万と3名が入った）。
+ *
+ * @param {string} seasonId 引継ぎ先
+ * @returns {Object} { team_id: true }
+ */
+function _freshStartTeams(seasonId) {
+  var map = {};
+  getSheetData("BudgetTx").forEach(function (t) {
+    if (_str(t.season_id) !== seasonId) return;
+    var r = _str(t.reason);
+    if (r === REASON_TEAM_RESET || r === REASON_FRESH_START) map[_str(t.team_id)] = true;
+  });
+  return map;
+}
+
+/** revertLateCarry が付ける取引のメモ。二重実行の判定にも使う */
+var LATE_CARRY_REVERT_NOTE = "前シーズンからの繰越を取り消し（新規扱いのため持ち越さない）";
+
+/**
+ * 新規扱いのチームに入ってしまった引継ぎを取り消す。主催者専用。
+ *
+ * そのシーズンでチーム変更・完全新規のリセットが済んでいるチームだけが対象。
+ * 引継ぎで入った在籍（前シーズンからの繰越と同じ時刻に作られた行）を消し、
+ * 繰越額を打ち消す取引を1行足し、種別を「新規」に戻す。
+ *
+ * payload: { season_id, team_id }
+ *
+ * @param {string} token
+ * @param {Object} payload
+ * @returns {{ ok: boolean, data?: Object, error?: string }}
+ */
+function revertLateCarry(token, payload) {
+  var auth = _requireOrganizer(token);
+  if (!auth.ok) return auth;
+
+  var seasonId = _str(payload.season_id);
+  var teamId = _str(payload.team_id);
+  if (!seasonId || !teamId) return { ok: false, error: "season_id と team_id は必須です。" };
+
+  return withLock(function () {
+    if (!_freshStartTeams(seasonId)[teamId]) {
+      return { ok: false, error: "このシーズンでチーム変更・新規参加のリセットをしたチームではありません。" };
+    }
+
+    var carryIn = null;
+    var reverted = false;
+    getSheetData("BudgetTx").forEach(function (t) {
+      if (_str(t.season_id) !== seasonId || _str(t.team_id) !== teamId) return;
+      if (_str(t.reason) === REASON_CARRY_IN) carryIn = t;
+      if (_str(t.ref) === LATE_CARRY_REVERT_NOTE) reverted = true;
+    });
+    if (reverted) return { ok: false, error: "既に取り消し済みです。" };
+    if (!carryIn) return { ok: false, error: "このチームには前シーズンからの繰越が入っていません。" };
+
+    var stamp = new Date(carryIn.created_at).getTime();
+
+    var sheet = getSheet("Rosters");
+    var values = sheet.getDataRange().getValues();
+    var h = values[0];
+    var iS = h.indexOf("season_id"), iT = h.indexOf("team_id"), iA = h.indexOf("acquired_at"), iP = h.indexOf("player_id");
+    var removed = [];
+    for (var i = values.length - 1; i >= 1; i--) {
+      if (String(values[i][iS]) !== seasonId || String(values[i][iT]) !== teamId) continue;
+      var a = values[i][iA];
+      if (!a || new Date(a).getTime() !== stamp) continue;
+      removed.push(String(values[i][iP]));
+      sheet.deleteRow(i + 1);
+    }
+
+    var amount = Math.round(_num(carryIn.amount));
+    if (amount !== 0) {
+      _addBudgetTx(seasonId, teamId, -amount, REASON_TEAM_RESET, LATE_CARRY_REVERT_NOTE, now());
+    }
+    updateRow("Teams", "team_id", teamId, { kind: "新規" });
+
+    return { ok: true, data: { team_id: teamId, removed: removed, budget_reverted: amount } };
   });
 }

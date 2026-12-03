@@ -83,4 +83,39 @@ t('スカッドの無かったチームは継続にしない（次シーズン�
   eq([kind('t_A'), kind('t_D')], ['継続', '新規']);
 });
 
+t('引継ぎ先で先にチーム変更したチームは引き継がない（予算もスカッドも）', () => {
+  const e = env();
+  e.closeSeason('ORG', { season_id: 's1', no_next: true });
+  e.__rows('Teams').slice(1).find((x) => x[0] === 't_A')[3] = '新規';
+  e.__addRow('BudgetTx', { tx_id: 'rs', season_id: 's2', team_id: 't_A', amount: 50000000, reason: 'チーム変更リセット', ref: 'チーム変更による初期化' });
+  eq(e.carryOverLate('ORG', { season_id: 's2', from_season_id: 's1' }).ok, true);
+  eq(squadOf(e, 's2', 't_A'), []);
+  eq(bal(e, 's2', 't_A'), 50000000);
+  eq(e.__rows('Teams').slice(1).find((x) => x[0] === 't_A')[3], '新規');
+});
+
+t('チーム変更の後に入ってしまった引継ぎを取り消せる（1回だけ）', () => {
+  const e = env();
+  e.closeSeason('ORG', { season_id: 's1', no_next: true });
+  eq(e.carryOverLate('ORG', { season_id: 's2', from_season_id: 's1' }).ok, true);
+  // 引継ぎより前にチーム変更していた（判定が無かった頃の状態を再現）
+  e.__addRow('BudgetTx', { tx_id: 'rs', season_id: 's2', team_id: 't_A', amount: 0, reason: 'チーム変更リセット', ref: 'チーム変更による初期化' });
+  e.__addRow('Rosters', { roster_id: 'own', season_id: 's2', team_id: 't_A', player_id: 'p9', status: '在籍', acquired_at: new Date(2020, 0, 1) });
+  const r = e.revertLateCarry('ORG', { season_id: 's2', team_id: 't_A' });
+  eq(r.ok, true, r.error);
+  eq(r.data.removed.sort(), ['p1', 'p2']);
+  eq(squadOf(e, 's2', 't_A'), ['p9']);
+  eq(bal(e, 's2', 't_A'), 0);
+  eq(e.__rows('Teams').slice(1).find((x) => x[0] === 't_A')[3], '新規');
+  eq(e.revertLateCarry('ORG', { season_id: 's2', team_id: 't_A' }).ok, false);
+});
+
+t('リセットしていないチームの引継ぎは取り消せない', () => {
+  const e = env();
+  e.closeSeason('ORG', { season_id: 's1', no_next: true });
+  e.carryOverLate('ORG', { season_id: 's2', from_season_id: 's1' });
+  eq(e.revertLateCarry('ORG', { season_id: 's2', team_id: 't_A' }).ok, false);
+  eq(e.revertLateCarry('A', { season_id: 's2', team_id: 't_A' }).ok, false);
+});
+
 report('carrylate.js');

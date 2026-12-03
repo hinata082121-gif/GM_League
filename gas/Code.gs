@@ -270,6 +270,9 @@ function _route(action, token, payload) {
     case "carryOverLate":
       return carryOverLate(token, payload);
 
+    case "revertLateCarry":
+      return revertLateCarry(token, payload);
+
     case "cancelCarryover":
       return cancelCarryover(token, payload);
 
