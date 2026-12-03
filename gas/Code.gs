@@ -273,6 +273,9 @@ function _route(action, token, payload) {
     case "revertLateCarry":
       return revertLateCarry(token, payload);
 
+    case "backfillClubExitClaims":
+      return backfillClubExitClaims(token, payload);
+
     case "cancelCarryover":
       return cancelCarryover(token, payload);
 

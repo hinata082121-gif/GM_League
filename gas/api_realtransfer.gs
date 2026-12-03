@@ -756,6 +756,17 @@ function withdrawTeam(token, payload) {
     var oldClub = _str(team.name);
     if (!oldClub) return { ok: false, error: "チーム名が空です。" };
 
+    // 前シーズンからの引継ぎが済んでいないと、旧クラブの選手を持つ他チームが
+    // このシーズンの在籍に見つからず、補填が1件も立たない（清水 → 川崎で起きた）
+    var pendingCarry = _pendingCarryFrom(seasonId);
+    if (pendingCarry) {
+      return {
+        ok: false,
+        error: pendingCarry.name + " からの引継ぎがまだです。先に「運営・進行」で引き継いでから行ってください" +
+          "（引継ぎ前だと、旧クラブの選手を持つチームへの補填が立ちません）。",
+      };
+    }
+
     if (kind === CLAIM_REASON_CLUB_CHANGE) {
       if (newClub === oldClub) {
         return { ok: false, error: "同じクラブへは変更できません。" };
@@ -981,4 +992,86 @@ function _releaseTeamRosters(seasonId, teamId, onlyPlayerIds) {
   }
 
   return count;
+}
+
+/**
+ * 引継ぎ前にチーム変更・辞退をしたために立たなかった補填を、後から立てる。主催者専用。
+ *
+ * withdrawTeam はそのシーズンの在籍から旧クラブの選手の保有チームを探す。
+ * 引継ぎ前に実行すると在籍が空なので請求が1件も立たず、そのあとの引継ぎで
+ * 選手は大会対象外として黙って外れる（Season16 の清水 → 川崎で起きた）。
+ *
+ * 前シーズン（from_season_id）の終了時の在籍から、旧クラブ（old_club）の選手を
+ * 持っていた他チームを探し、withdrawTeam と同じ条件（オークション・0円は除く、
+ * 率は claim_rate_withdrawal）で、このシーズンに請求を立てる。既に立っていれば作らない。
+ *
+ * payload: { season_id, from_season_id, team_id（抜けた側）, old_club, kind: '辞退' | 'チーム変更' }
+ *
+ * @param {string} token
+ * @param {Object} payload
+ * @returns {{ ok: boolean, data?: Object, error?: string }}
+ */
+function backfillClubExitClaims(token, payload) {
+  var auth = _requireOrganizer(token);
+  if (!auth.ok) return auth;
+
+  var seasonId = _str(payload.season_id);
+  var fromId = _str(payload.from_season_id);
+  var teamId = _str(payload.team_id);
+  var oldClub = _str(payload.old_club);
+  var kind = _str(payload.kind) || CLAIM_REASON_CLUB_CHANGE;
+  if (!seasonId || !fromId || !teamId || !oldClub) {
+    return { ok: false, error: "season_id・from_season_id・team_id・old_club は必須です。" };
+  }
+  if ([CLAIM_REASON_WITHDRAW, CLAIM_REASON_CLUB_CHANGE].indexOf(kind) === -1) {
+    return { ok: false, error: "kind は 辞退 か チーム変更 です。" };
+  }
+
+  return withLock(function () {
+    if (_pastSeasons(seasonId).map(function (x) { return x.season_id; })[0] !== fromId) {
+      return { ok: false, error: "from_season_id は直前のシーズンを指定してください。" };
+    }
+
+    var players = {};
+    getSheetData("Players").forEach(function (p) { players[_str(p.player_id)] = p; });
+    var active = {};
+    _activeTeams().forEach(function (t) { active[_str(t.team_id)] = true; });
+    var teamNames = _teamNameMap();
+    var rate = Number(getConfig("claim_rate_withdrawal", 0.9));
+    var at = now();
+    var created = [];
+    var skipped = [];
+
+    getSheetData("Rosters").forEach(function (r) {
+      if (_str(r.season_id) !== fromId) return;
+      if (_str(r.status) !== ROSTER_ACTIVE) return;
+      var holder = _str(r.team_id);
+      if (holder === teamId || !active[holder]) return;
+      var pid = _str(r.player_id);
+      var p = players[pid];
+      if (!p || _str(p.real_club) !== oldClub || _toBool(p.eligible)) return;
+
+      var name = _str(p.name);
+      if (_str(r.acquisition_type) === METHOD_AUCTION) {
+        skipped.push({ team_name: teamNames[holder] || holder, name: name, reason: "オークション" });
+        return;
+      }
+      var cost = _num(r.acquired_cost);
+      if (cost <= 0) {
+        skipped.push({ team_name: teamNames[holder] || holder, name: name, reason: "獲得額0円" });
+        return;
+      }
+      var claim = _createClaim(seasonId, holder, pid, kind, cost, rate, at);
+      if (!claim) {
+        skipped.push({ team_name: teamNames[holder] || holder, name: name, reason: "既に請求あり" });
+        return;
+      }
+      created.push({
+        claim_id: claim.claim_id, team_id: holder, team_name: teamNames[holder] || holder,
+        player_id: pid, name: name, base_cost: cost, amount: claim.refund_amount,
+      });
+    });
+
+    return { ok: true, data: { created: created, skipped: skipped } };
+  });
 }
