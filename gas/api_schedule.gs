@@ -211,11 +211,15 @@ function generateSchedule(token, payload) {
     // 最終日割引は開幕日時からの逆算なので、ここがずれると全部ずれる
     var synced = _syncMarketOpenFromSchedule(seasonId, rows);
 
+    // 補填の選択期限も日程の「補填選択期限」から決める
+    var claimDeadline = _syncClaimDeadlineFromSchedule(seasonId, rows);
+
     return {
       ok: true,
       data: {
         season_id:    seasonId,
         market_open:  synced,
+        claim_deadline: claimDeadline,
         opening_date: _iso(opening),
         count:        rows.length,
         first_date:   _iso(rows[0].date),
@@ -340,6 +344,7 @@ function _buildScheduleView(seasonId) {
  * 選び忘れた行が「その他」に落ちて絞り込みから漏れる。
  */
 var SCHEDULE_CATEGORY_RULES = [
+  ["補填",         "補填"],
   ["プロテクト",   "プロテクト"],
   ["監督",         "使用監督"],
   ["オークション", "オークション"],
@@ -544,7 +549,15 @@ function upsertScheduleItem(token, payload) {
       ? _syncMarketOpenFromSchedule(seasonId, [updates])
       : null;
 
-    return { ok: true, data: { schedule_id: scheduleId, created: created, market_open: synced } };
+    // 補填選択期限の日付を動かしたら、補填の選択期限もついてくる
+    var claimDeadline = _isClaimDeadlineLabel(label)
+      ? _syncClaimDeadlineFromSchedule(seasonId, [updates])
+      : null;
+
+    return {
+      ok: true,
+      data: { schedule_id: scheduleId, created: created, market_open: synced, claim_deadline: claimDeadline },
+    };
   });
 }
 
@@ -696,4 +709,50 @@ function _syncMarketOpenFromSchedule(seasonId, rows) {
   var out = {};
   Object.keys(updates).forEach(function (k) { out[k] = _iso(updates[k]); });
   return out;
+}
+
+// =============================================================================
+// 補填の選択期限（日程から決める）
+// =============================================================================
+
+/** 補填の選択期限を表す日程の名前 */
+var CLAIM_DEADLINE_LABEL = "補填選択期限";
+
+/**
+ * 日程の名前が補填の選択期限か。
+ *
+ * @param {string} label
+ * @returns {boolean}
+ */
+function _isClaimDeadlineLabel(label) {
+  return _str(label).trim().indexOf(CLAIM_DEADLINE_LABEL) === 0;
+}
+
+/**
+ * 日程の「補填選択期限」の日付を、Seasons.claim_deadline_at（その日の23:59:59）に写す。
+ *
+ * ▶ なぜ必要か
+ *   期限は手で入れていたため、Season16 で未設定のまま補填が立ち、
+ *   期限なしで選択・精算できる状態になっていた。移籍市場の開幕日時と同じく、
+ *   日程を正として日程から決める。ひな型ではエントリー変更開始の前日に置く
+ *   （期限の翌日＝エントリー変更開始の日に精算し、入れ替えた選手を
+ *   エントリー変更の前にスカッドへ入れるため）。
+ *
+ * @param {string} seasonId
+ * @param {Object[]} rows date と label を持つ行
+ * @returns {string|null} 書き込んだ期限（ISO）。該当が無ければ null
+ */
+function _syncClaimDeadlineFromSchedule(seasonId, rows) {
+  var deadline = null;
+  (rows || []).forEach(function (r) {
+    if (!_isClaimDeadlineLabel(r.label)) return;
+    var d = _asDate(r.date);
+    if (!d) return;
+    var at = new Date(d.getFullYear(), d.getMonth(), d.getDate(), 23, 59, 59, 0);
+    if (!deadline || at < deadline) deadline = at;
+  });
+  if (!deadline) return null;
+
+  updateRow("Seasons", "season_id", seasonId, { claim_deadline_at: deadline });
+  return _iso(deadline);
 }

@@ -8788,9 +8788,17 @@ async function onGenerateSchedule() {
 
   // 準備期間は開幕の23日前から始まる。開幕日が近すぎると締切が過去日になるので知らせる
   const past = res.data.past_count || 0;
+  const mo = res.data.market_open || {};
+  const fdt = (iso) => new Date(iso).toLocaleString('ja-JP', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+  const synced = [
+    mo.window1_open_at ? '第1次移籍市場の開幕 ' + fdt(mo.window1_open_at) : '',
+    mo.window2_open_at ? '第2次移籍市場の開幕 ' + fdt(mo.window2_open_at) : '',
+    res.data.claim_deadline ? '補填の選択期限 ' + fdt(res.data.claim_deadline) : '',
+  ].filter(Boolean);
   setResult(
     'sg-gen-result', past === 0,
     res.data.count + ' 件の日程を作成しました。' +
+    (synced.length ? ' シーズンに反映: ' + synced.join(' ／ ') + '。' : '') +
     (past > 0
       ? ' ただし ' + past + ' 件が過去の日付です。開幕日を後ろへずらすか、個別に編集してください。'
       : '')

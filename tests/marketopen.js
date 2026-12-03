@@ -104,4 +104,47 @@ t('補填の期限を日付だけで入れるとその日の23:59まで', () => 
   eq(ymdh(e.findRow('Seasons', 'season_id', 's1').claim_deadline_at), '9/26 23:59');
 });
 
+// ---- 補填の選択期限も日程から決める -----------------------------------------
+
+function withClaimRow() {
+  const e = env({ config: PROTECT });
+  e.saveScheduleTemplate('ORG', { rows: [
+    { day_offset: -19, label: '補填選択期限' },
+    { day_offset: -18, label: 'エントリー変更開始' },
+    { day_offset: -11, label: '移籍期間開幕［始］' },
+    { day_offset: 0, label: 'リーグ戦開幕' },
+  ] });
+  const r = e.generateSchedule('ORG', { season_id: 's1', opening_date: '2027-01-27' });
+  return { e, r };
+}
+
+t('日程を作ると補填の選択期限が「補填選択期限」の日の23:59:59になる（エントリー変更開始の前日）', () => {
+  const { e, r } = withClaimRow();
+  eq(r.ok, true, r.error);
+  ok(r.data.claim_deadline, '期限を返していない');
+  const s = e.findRow('Seasons', 'season_id', 's1');
+  eq(ymdh(s.claim_deadline_at), '1/8 23:59');
+  eq(new Date(s.claim_deadline_at).getSeconds(), 59);
+  eq(ymdh(s.window1_open_at), '1/16 0:00');
+});
+
+t('日程で補填選択期限を動かすと期限もついてくる。関係ない予定では動かない', () => {
+  const { e } = withClaimRow();
+  const row = e.__rows('SeasonSchedule').slice(1).find((x) => x[3] === '補填選択期限');
+  e.upsertScheduleItem('ORG', { schedule_id: row[0], season_id: 's1', date: '2027-01-07', label: '補填選択期限' });
+  eq(ymdh(e.findRow('Seasons', 'season_id', 's1').claim_deadline_at), '1/7 23:59');
+  e.upsertScheduleItem('ORG', { season_id: 's1', date: '2027-01-01', label: 'オークション開始' });
+  eq(ymdh(e.findRow('Seasons', 'season_id', 's1').claim_deadline_at), '1/7 23:59');
+});
+
+t('ひな型に補填選択期限が無ければ期限は触らない', () => {
+  const { e } = generated();
+  eq(e.findRow('Seasons', 'season_id', 's1').claim_deadline_at || '', '');
+});
+
+t('補填選択期限は日程の分類「補填」になる', () => {
+  const { e } = withClaimRow();
+  eq(e._scheduleCategory('補填選択期限'), '補填');
+});
+
 report('marketopen.js');
