@@ -241,6 +241,8 @@ Season12 を後から取り込んだため並びが番号順でなく、Season16
 - **申請では必須、訂正では必須にしない**（`_validateMatchPayload` の `strict`）。訂正まで必須にすると
   Season15 以前の試合（どちらも無い）を直せなくなる。テストの古い申請は `tests/lineup-fixture.js` の `autoLineups` で補う
 - 出場選手を入れたチームは、得点者・アシスト・起用GK をその中から選ぶ
+- **途中出場は `replaced_id`（交代で退いた選手）との組。行の並びが交代した順**（`_validateSubstitutions`）。
+  途中出場した選手の再交代を表すのに順番が要るので、MatchLineups の行を並べ替えて書いてはいけない
 - **MatchLineups は `_lineupRows()` で読む。** `getSheetData` で直接読むと、setupAll 前（シートが無い）に
   順位・成績・明細まで止まる。書き込み前は `_matchDetailSheetError` でシートと列を確かめる
 - 得点・失点時間の区分は `GOAL_TIME_BUCKETS`（api_match.gs）が正。画面は `getTeamStats` の `time_buckets` を使い、

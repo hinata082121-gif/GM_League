@@ -4169,7 +4169,7 @@ let correctingMatchId = null;
 /** GK 入力欄の行数（チームごと） */
 let gkRowSeq = 0;
 
-/** 今開いている入力画面（1〜5） */
+/** 今開いている入力画面（1〜6） */
 let matchStep = 1;
 
 /** getFixtures の結果。節から対戦相手を引くのに使う */
@@ -4177,14 +4177,15 @@ let matchFixtures = null;
 
 /** 入力画面の番号。1 が対戦とスコア、最後が確認 */
 const MATCH_STEP_LINEUP = 2;
-const MATCH_STEP_GOALS = 3;
-const MATCH_LAST_STEP = 5;
+const MATCH_STEP_SUBS = 3;
+const MATCH_STEP_GOALS = 4;
+const MATCH_LAST_STEP = 6;
 
 /** MatchLineups.role */
 const LINEUP_STARTER = '先発';
 const LINEUP_SUB = '途中出場';
 
-/** 出場選手の選択。team_id → { player_id: '先発' | '途中出場' } */
+/** 出場選手の選択。team_id → { starters: { player_id: true }, subs: [{ out, in }] }（lineupStateOf） */
 let matchLineupState = {};
 
 /**
@@ -4240,6 +4241,8 @@ async function renderMatch() {
     document.getElementById('mt-away-score').oninput = renderGoalRows;
     document.getElementById('mt-add-gk').onclick = () => addGkRow();
     document.getElementById('mt-lineups').onclick = onLineupClick;
+    document.getElementById('mt-subs').onclick = onSubClick;
+    document.getElementById('mt-subs').onchange = onSubChange;
     // 不戦は出場選手・得点者・スタッツの画面を使わないので、確認画面から戻ると第1画面に戻る
     document.getElementById('mt-back').onclick = () =>
       goMatchStep(matchStep === MATCH_LAST_STEP && currentForfeit() ? 1 : matchStep - 1);
@@ -4286,11 +4289,11 @@ function prefetchMatchView() {
 /**
  * 指定の入力画面を開く。
  *
- * 5画面に分けているのは、1画面に全部並べると入力漏れに気づきにくいため。
+ * 6画面に分けているのは、1画面に全部並べると入力漏れに気づきにくいため。
  * スコアが決まってから得点者の枠を出すことで、件数の不一致が構造的に起きない。
- * 出場選手を先に選ぶのは、得点者・GK の候補をその中に絞るため。
+ * 出場選手（スタメン・交代）を先に選ぶのは、得点者・GK の候補をその中に絞るため。
  *
- * @param {number} step 1〜5
+ * @param {number} step 1〜6
  */
 function goMatchStep(step) {
   matchStep = Math.max(1, Math.min(MATCH_LAST_STEP, step));
@@ -4335,8 +4338,10 @@ function onMatchNext() {
   }
 
   if (matchStep === 1) renderLineupInputs();
+  // 交代の候補は先発で決まるので、スタメンを確かめてから組む
+  if (matchStep === MATCH_STEP_LINEUP) renderSubInputs();
   // スコアと出場選手が決まってから枠を組み直す。得点者・GK は出場選手から選ぶ
-  if (matchStep === MATCH_STEP_LINEUP) {
+  if (matchStep === MATCH_STEP_SUBS) {
     renderGoalRows();
     syncGkRowsToLineup();
   }
@@ -4370,15 +4375,15 @@ function validateMatchStep(step) {
     const need = lineupStartersNeeded();
     const sides = [[t.home, t.homeName], [t.away, t.awayName]];
     for (const [tid, name] of sides) {
-      const st = matchLineupState[tid] || {};
-      const roles = Object.keys(st).map((k) => st[k]);
+      const n = starterCountOf(tid);
       // 出場選手の無い古い試合の訂正は、入れずに進める（入れたチームだけ人数を確かめる）
-      if (correctingLegacy.lineup && roles.length === 0) continue;
-      const n = roles.filter((r) => r === LINEUP_STARTER).length;
+      if (correctingLegacy.lineup && n === 0) continue;
       if (n !== need) return name + 'の先発が ' + n + ' 名です。' + need + ' 名を選んでください。';
     }
     return '';
   }
+
+  if (step === MATCH_STEP_SUBS) return substitutionError();
 
   if (step === MATCH_STEP_GOALS) {
     const rows = [...document.querySelectorAll('.goal-row')];
@@ -4731,6 +4736,7 @@ async function loadMatchOptions() {
 
   renderMatchCard();
   renderLineupInputs();
+  renderSubInputs();
   renderGoalRows();
   renderShotInputs();
   ensureGkRows();
@@ -4740,15 +4746,20 @@ async function loadMatchOptions() {
  * 両チームぶんの GK 入力欄を用意する。
  *
  * 起用GKは必ず両チーム1人ずついるので、最初から枠を出しておく。
- * 交代などで2人目が要るときだけ「GK を追加」を押してもらう。
+ * 出場選手を選んであれば、出場した GK（先発と交代で入った GK）を1人1行で入れる。
+ * GK 登録でない選手が守ったときなどは「GK を追加」を押してもらう。
  */
 function ensureGkRows() {
   const box = document.getElementById('mt-gks');
   if (!box || box.querySelectorAll('.gk-row').length > 0) return;
 
   const t = currentMatchTeams();
-  if (t.home) addGkRow(t.home, startingGkOf(t.home));
-  if (t.away) addGkRow(t.away, startingGkOf(t.away));
+  [t.home, t.away].forEach((tid) => {
+    if (!tid) return;
+    const gks = lineupGksOf(tid);
+    if (gks.length === 0) addGkRow(tid, '');
+    else gks.forEach((pid) => addGkRow(tid, pid));
+  });
 }
 
 /**
@@ -4900,17 +4911,22 @@ function bindPositionFilter(groupSel, playerSel, players, withOwnGoal, initial) 
 }
 
 // ---------------------------------------------------------------------------
-// 出場選手（第2画面）
+// 出場選手（第2画面：スタメン／第3画面：交代）
 // ---------------------------------------------------------------------------
 
 /**
  * チームの出場選手の選択。無ければ作る。
  *
+ *   starters: 先発の player_id → true
+ *   subs:     交代を起きた順に { out: 退いた選手, in: 入った選手 }
+ *
+ * 途中出場した選手をさらに交代させるときは、その選手が入った行より後ろの行で out に置く。
+ *
  * @param {string} teamId
- * @returns {Object} player_id → '先発' | '途中出場'
+ * @returns {{starters: Object, subs: Object[]}}
  */
 function lineupStateOf(teamId) {
-  if (!matchLineupState[teamId]) matchLineupState[teamId] = {};
+  if (!matchLineupState[teamId]) matchLineupState[teamId] = { starters: {}, subs: [] };
   return matchLineupState[teamId];
 }
 
@@ -4919,10 +4935,46 @@ function lineupStartersNeeded() {
   return (matchOptions && matchOptions.lineup_starters) || 11;
 }
 
+/** 選んだ先発の人数 */
+function starterCountOf(teamId) {
+  return Object.keys(lineupStateOf(teamId).starters).length;
+}
+
 /**
- * 出場選手の入力欄を両チームぶん組み立てる。
+ * そのチームの選手一覧（getMatchOptions の順。GK から並ぶ）。
  *
- * 1人ずつ「先発」「途中」を押して選ぶ。スカッドは22〜35名いるので、
+ * @param {string} teamId
+ * @returns {Object[]}
+ */
+function teamPlayersOf(teamId) {
+  if (!matchOptions || !teamId) return [];
+  const t = currentMatchTeams();
+  return (teamId === t.home ? matchOptions.home_players : matchOptions.away_players) || [];
+}
+
+/**
+ * 出場選手の欄に出す選手。
+ *
+ * 移籍などで離れた選手は出さない（得点者のプルダウンと同じ）。
+ * 訂正で既に選ばれている選手だけは、選択が消えないよう残す。
+ *
+ * @param {string} teamId
+ * @returns {Object[]}
+ */
+function lineupCandidatesOf(teamId) {
+  const st = lineupStateOf(teamId);
+  const used = {};
+  st.subs.forEach((s) => {
+    if (s.in) used[s.in] = true;
+    if (s.out) used[s.out] = true;
+  });
+  return teamPlayersOf(teamId).filter((p) => p.current || st.starters[p.player_id] || used[p.player_id]);
+}
+
+/**
+ * スタメンの入力欄を両チームぶん組み立てる。
+ *
+ * 選手を押すと先発に入り、もう一度押すと外れる。スカッドは22〜35名いるので、
  * プルダウンで11回選ぶより、一覧を上から押していくほうが速い。
  * 選んだ内容は matchLineupState に持つので、画面を行き来しても消えない。
  */
@@ -4932,43 +4984,38 @@ function renderLineupInputs() {
 
   const t = currentMatchTeams();
   if (!t.home || !t.away) {
-    box.innerHTML = '<p class="muted">第1画面で対戦チームを選ぶと、出場選手の欄が出ます。</p>';
+    box.innerHTML = '<p class="muted">第1画面で対戦チームを選ぶと、スタメンの欄が出ます。</p>';
     return;
   }
 
   box.innerHTML =
-    lineupSideHtml(t.home, t.homeName, matchOptions.home_players, matchOptions.home_last_starters) +
-    lineupSideHtml(t.away, t.awayName, matchOptions.away_players, matchOptions.away_last_starters);
+    starterSideHtml(t.home, t.homeName, matchOptions.home_last_starters) +
+    starterSideHtml(t.away, t.awayName, matchOptions.away_last_starters);
   updateLineupCounts();
 }
 
 /**
- * 1チームぶんの出場選手の入力欄。
- *
- * 移籍などで離れた選手は出さない（得点者のプルダウンと同じ）。
- * 訂正で既に選ばれている選手だけは、選択が消えないよう残す。
+ * 1チームぶんのスタメンの入力欄。
  *
  * @param {string} teamId
  * @param {string} teamName
- * @param {Object[]} players
  * @param {string[]} lastStarters 直近に報告した試合の先発
  * @returns {string} HTML
  */
-function lineupSideHtml(teamId, teamName, players, lastStarters) {
+function starterSideHtml(teamId, teamName, lastStarters) {
   const st = lineupStateOf(teamId);
-  const shown = (players || []).filter((p) => p.current || st[p.player_id]);
+  const shown = lineupCandidatesOf(teamId);
   const canCopy = (lastStarters || []).some((pid) => shown.some((p) => p.player_id === pid));
 
   const rows = shown.map((p) => {
-    const role = st[p.player_id] || '';
-    const cls = (role === LINEUP_STARTER ? ' is-starter' : '') + (role === LINEUP_SUB ? ' is-sub' : '');
+    const on = !!st.starters[p.player_id];
     return `
-      <div class="lineup-row${cls}" data-team="${esc(teamId)}" data-player="${esc(p.player_id)}">
+      <button type="button" class="lineup-row${on ? ' is-starter' : ''}" aria-pressed="${on}"
+        data-team="${esc(teamId)}" data-player="${esc(p.player_id)}">
         ${posBadge(p)}
         <span class="lineup-name">${esc(p.name)}${p.current ? '' : '<span class="muted">（離脱）</span>'}</span>
-        <button type="button" class="lineup-btn${role === LINEUP_STARTER ? ' is-active' : ''}" data-role="${LINEUP_STARTER}">先発</button>
-        <button type="button" class="lineup-btn${role === LINEUP_SUB ? ' is-active' : ''}" data-role="${LINEUP_SUB}">途中</button>
-      </div>`;
+        <span class="lineup-btn${on ? ' is-active' : ''}" data-role="${LINEUP_STARTER}">先発</span>
+      </button>`;
   }).join('');
 
   return `
@@ -4979,14 +5026,15 @@ function lineupSideHtml(teamId, teamName, players, lastStarters) {
       </div>
       <div class="lineup-tools">
         ${canCopy ? '<button type="button" class="btn btn-secondary btn-sm lineup-copy" data-team="' + esc(teamId) + '">前の試合のスタメンを入れる</button>' : ''}
-        <button type="button" class="btn btn-secondary btn-sm lineup-clear" data-team="${esc(teamId)}">選択をすべて外す</button>
+        <button type="button" class="btn btn-secondary btn-sm lineup-clear" data-team="${esc(teamId)}">先発をすべて外す</button>
       </div>
+      <p class="lineup-msg" data-msg-team="${esc(teamId)}"></p>
       ${shown.length ? '<div class="lineup-list">' + rows + '</div>' : '<p class="muted">選手が登録されていません。</p>'}
     </div>`;
 }
 
 /**
- * 出場選手の欄のクリック。行のボタン・スタメンの写し・全解除をまとめて受ける。
+ * スタメンの欄のクリック。選手の行・スタメンの写し・全解除をまとめて受ける。
  * 欄は組み直すたびに作り直すので、箱（#mt-lineups）で受ける。
  *
  * @param {MouseEvent} e
@@ -4994,71 +5042,248 @@ function lineupSideHtml(teamId, teamName, players, lastStarters) {
 function onLineupClick(e) {
   const btn = e.target.closest('button');
   if (!btn || !matchOptions) return;
+  const teamId = btn.dataset.team;
+  if (!teamId) return;
+  const st = lineupStateOf(teamId);
+  const need = lineupStartersNeeded();
+  const msg = document.querySelector('.lineup-msg[data-msg-team="' + teamId + '"]');
+  if (msg) msg.textContent = '';
 
-  if (btn.classList.contains('lineup-btn')) {
-    const row = btn.closest('.lineup-row');
-    const st = lineupStateOf(row.dataset.team);
-    const pid = row.dataset.player;
-    // 同じボタンをもう一度押すと外す
-    if (st[pid] === btn.dataset.role) delete st[pid];
-    else st[pid] = btn.dataset.role;
-    paintLineupRow(row, st[pid] || '');
+  if (btn.classList.contains('lineup-row')) {
+    const pid = btn.dataset.player;
+    if (st.starters[pid]) {
+      delete st.starters[pid];
+    } else if (starterCountOf(teamId) >= need) {
+      // 12人目は入れない。誰かを外してから選び直してもらう
+      if (msg) msg.textContent = '先発は ' + need + ' 名までです。入れ替えるときは、先に外す選手を押してください。';
+      return;
+    } else {
+      st.starters[pid] = true;
+    }
+    paintLineupRow(btn, !!st.starters[pid]);
     updateLineupCounts();
     return;
   }
 
-  const teamId = btn.dataset.team;
-  if (!teamId) return;
-  const st = lineupStateOf(teamId);
-  const rows = [...document.querySelectorAll('.lineup-row')].filter((r) => r.dataset.team === teamId);
-
+  const rows = [...document.querySelectorAll('#mt-lineups .lineup-row')].filter((r) => r.dataset.team === teamId);
   if (btn.classList.contains('lineup-copy')) {
     const t = currentMatchTeams();
     const last = (teamId === t.home ? matchOptions.home_last_starters : matchOptions.away_last_starters) || [];
     const shown = rows.map((r) => r.dataset.player);
-    // 先発だけ入れ替える。途中出場は試合ごとに違うので、選んであればそのまま残す
-    Object.keys(st).forEach((pid) => { if (st[pid] === LINEUP_STARTER) delete st[pid]; });
-    last.forEach((pid) => { if (shown.indexOf(pid) !== -1) st[pid] = LINEUP_STARTER; });
+    st.starters = {};
+    last.forEach((pid) => { if (shown.indexOf(pid) !== -1) st.starters[pid] = true; });
   } else if (btn.classList.contains('lineup-clear')) {
-    Object.keys(st).forEach((pid) => { delete st[pid]; });
+    st.starters = {};
   } else {
     return;
   }
 
-  rows.forEach((r) => paintLineupRow(r, st[r.dataset.player] || ''));
+  rows.forEach((r) => paintLineupRow(r, !!st.starters[r.dataset.player]));
   updateLineupCounts();
 }
 
 /**
- * 出場選手の1行の見た目を、選んだ区分に合わせる。
+ * スタメンの1行の見た目を、先発に入れたかどうかに合わせる。
  *
  * @param {HTMLElement} row
- * @param {string} role '先発' | '途中出場' | ''
+ * @param {boolean} on
  */
-function paintLineupRow(row, role) {
-  row.classList.toggle('is-starter', role === LINEUP_STARTER);
-  row.classList.toggle('is-sub', role === LINEUP_SUB);
-  row.querySelectorAll('.lineup-btn').forEach((b) => {
-    b.classList.toggle('is-active', b.dataset.role === role);
-  });
+function paintLineupRow(row, on) {
+  row.classList.toggle('is-starter', on);
+  row.setAttribute('aria-pressed', String(on));
+  const mark = row.querySelector('.lineup-btn');
+  if (mark) mark.classList.toggle('is-active', on);
 }
 
-/** 各チームの「先発 n/11　途中出場 m」。11名ちょうどになったら色を変える */
+/** 各チームの「先発 n/11」。ちょうどになったら色を変える */
 function updateLineupCounts() {
   const need = lineupStartersNeeded();
   document.querySelectorAll('.lineup-count').forEach((el) => {
-    const st = lineupStateOf(el.dataset.countTeam);
-    const roles = Object.keys(st).map((k) => st[k]);
-    const n = roles.filter((r) => r === LINEUP_STARTER).length;
-    const m = roles.filter((r) => r === LINEUP_SUB).length;
-    el.textContent = '先発 ' + n + '/' + need + '　途中出場 ' + m;
+    const n = starterCountOf(el.dataset.countTeam);
+    el.textContent = '先発 ' + n + '/' + need;
     el.classList.toggle('is-ok', n === need);
-    el.classList.toggle('is-over', n > need);
   });
 }
 
 /**
- * 得点者・GK のプルダウンに出す選手。出場選手を選んでいればその中から。
+ * 交代を起きた順にたどり、各行で選べる選手を求める。
+ *
+ * OUT はその時点でピッチにいる選手（先発と、それより前の行で入った選手から、
+ * 前の行で退いた選手を除く）。IN はベンチの選手（先発でも、他の行の IN でもない）。
+ * 前の行や先発を変えたせいで成り立たなくなった選択は空に戻す。
+ *
+ * @param {string} teamId
+ * @returns {{out: string[], in: string[]}[]} 行ごとの候補（player_id）
+ */
+function substitutionChoices(teamId) {
+  const st = lineupStateOf(teamId);
+  const candidates = lineupCandidatesOf(teamId).map((p) => p.player_id);
+  let onPitch = candidates.filter((pid) => st.starters[pid]);
+  const usedIn = {};
+
+  const result = st.subs.map((s) => {
+    if (s.out && onPitch.indexOf(s.out) === -1) s.out = '';
+    if (s.in && (st.starters[s.in] || usedIn[s.in] || s.in === s.out)) s.in = '';
+    const outChoices = onPitch.slice();
+    // 行が埋まりきっていなくても、選んだ分だけ顔ぶれに反映する。
+    // 後ろの行で同じ選手を OUT に選べないようにするため
+    if (s.out) onPitch = onPitch.filter((pid) => pid !== s.out);
+    if (s.in) {
+      onPitch.push(s.in);
+      usedIn[s.in] = true;
+    }
+    return { out: outChoices };
+  });
+
+  // IN は、先発でも他の行の IN でもない選手
+  st.subs.forEach((s, i) => {
+    result[i].in = candidates.filter((pid) =>
+      !st.starters[pid] && (pid === s.in || !usedIn[pid]));
+  });
+  return result;
+}
+
+/** 新しい交代の行で IN に選べる選手が残っているか */
+function hasBenchLeft(teamId) {
+  const st = lineupStateOf(teamId);
+  const usedIn = {};
+  st.subs.forEach((s) => { if (s.in) usedIn[s.in] = true; });
+  return lineupCandidatesOf(teamId).some((p) => !st.starters[p.player_id] && !usedIn[p.player_id]);
+}
+
+/**
+ * 交代の入力欄を両チームぶん組み立てる。
+ *
+ * 1件ごとに OUT（退いた選手）と IN（入った選手）を選び、誰と誰が代わったかを残す。
+ */
+function renderSubInputs() {
+  const box = document.getElementById('mt-subs');
+  if (!box || !matchOptions) return;
+
+  const t = currentMatchTeams();
+  if (!t.home || !t.away) {
+    box.innerHTML = '<p class="muted">第1画面で対戦チームを選ぶと、交代の欄が出ます。</p>';
+    return;
+  }
+  box.innerHTML = subSideHtml(t.home, t.homeName) + subSideHtml(t.away, t.awayName);
+}
+
+/**
+ * 1チームぶんの交代の入力欄。
+ *
+ * @param {string} teamId
+ * @param {string} teamName
+ * @returns {string} HTML
+ */
+function subSideHtml(teamId, teamName) {
+  const st = lineupStateOf(teamId);
+  const head = (count) => `
+      <div class="lineup-head">
+        <span class="lineup-team">${esc(teamName)}</span>
+        <span class="sub-count">${count}</span>
+      </div>`;
+
+  // 出場選手の無い古い試合の訂正では、先発を選ばずに進めることがある
+  if (starterCountOf(teamId) === 0) {
+    return '<div class="lineup-side">' + head('') +
+      '<p class="muted">先発が選ばれていないので、交代は入れられません。</p></div>';
+  }
+
+  const byId = {};
+  lineupCandidatesOf(teamId).forEach((p) => { byId[p.player_id] = p; });
+  const label = (pid) => {
+    const p = byId[pid];
+    return p ? (p.detail_position || p.position || '') + ' ' + p.name : pid;
+  };
+  const options = (pids, selected, placeholder) =>
+    '<option value="">' + placeholder + '</option>' +
+    pids.map((pid) => '<option value="' + esc(pid) + '"' + (pid === selected ? ' selected' : '') + '>' +
+      esc(label(pid)) + '</option>').join('');
+
+  const choices = substitutionChoices(teamId);
+  const rows = st.subs.map((s, i) => `
+      <div class="sub-row" data-team="${esc(teamId)}" data-idx="${i}">
+        <div class="sub-row-head">
+          <span class="sub-no">交代 ${i + 1}</span>
+          <button type="button" class="btn btn-secondary btn-sm sub-remove" data-team="${esc(teamId)}" data-idx="${i}">削除</button>
+        </div>
+        <label class="sub-field">
+          <span class="sub-tag is-out">OUT</span>
+          <select class="sub-out" data-team="${esc(teamId)}" data-idx="${i}">${options(choices[i].out, s.out, '退いた選手を選択')}</select>
+        </label>
+        <label class="sub-field">
+          <span class="sub-tag is-in">IN</span>
+          <select class="sub-in" data-team="${esc(teamId)}" data-idx="${i}">${options(choices[i].in, s.in, '入った選手を選択')}</select>
+        </label>
+      </div>`).join('');
+
+  const benchLeft = hasBenchLeft(teamId);
+  return `
+    <div class="lineup-side" data-team="${esc(teamId)}">
+      ${head(st.subs.length ? '交代 ' + st.subs.length + ' 人' : '交代なし')}
+      ${rows ? '<div class="sub-list">' + rows + '</div>' : ''}
+      <button type="button" class="btn btn-secondary btn-sm sub-add" data-team="${esc(teamId)}"${benchLeft ? '' : ' disabled'}>＋ 交代を追加</button>
+    </div>`;
+}
+
+/**
+ * 交代の欄のクリック（行の追加・削除）。
+ *
+ * @param {MouseEvent} e
+ */
+function onSubClick(e) {
+  const btn = e.target.closest('button');
+  if (!btn || !btn.dataset.team) return;
+  const st = lineupStateOf(btn.dataset.team);
+
+  if (btn.classList.contains('sub-add')) {
+    st.subs.push({ out: '', in: '' });
+  } else if (btn.classList.contains('sub-remove')) {
+    st.subs.splice(Number(btn.dataset.idx), 1);
+  } else {
+    return;
+  }
+  renderSubInputs();
+}
+
+/**
+ * 交代の OUT / IN を選んだとき。後ろの行の候補が変わるので組み直す。
+ *
+ * @param {Event} e
+ */
+function onSubChange(e) {
+  const sel = e.target;
+  if (!sel.dataset || !sel.dataset.team) return;
+  const s = lineupStateOf(sel.dataset.team).subs[Number(sel.dataset.idx)];
+  if (!s) return;
+  if (sel.classList.contains('sub-out')) s.out = sel.value;
+  else if (sel.classList.contains('sub-in')) s.in = sel.value;
+  else return;
+  renderSubInputs();
+}
+
+/**
+ * 交代の入力チェック。問題なければ空文字。
+ *
+ * @returns {string}
+ */
+function substitutionError() {
+  const t = currentMatchTeams();
+  for (const [tid, name] of [[t.home, t.homeName], [t.away, t.awayName]]) {
+    if (!tid) continue;
+    substitutionChoices(tid);
+    const subs = lineupStateOf(tid).subs;
+    for (let i = 0; i < subs.length; i++) {
+      const where = name + 'の交代 ' + (i + 1) + ' で、';
+      if (!subs[i].out) return where + '退いた選手（OUT）が選ばれていません。使わない行は削除してください。';
+      if (!subs[i].in) return where + '入った選手（IN）が選ばれていません。使わない行は削除してください。';
+    }
+  }
+  return '';
+}
+
+/**
+ * 得点者・GK のプルダウンに出す選手。出場選手（先発と途中出場）を選んでいればその中から。
  *
  * 選んでいなければ全員を出す（入力を始める前の試合を訂正する場合など）。
  *
@@ -5066,31 +5291,38 @@ function updateLineupCounts() {
  * @returns {Object[]}
  */
 function matchPlayersOf(teamId) {
-  if (!matchOptions) return [];
-  const t = currentMatchTeams();
-  const all = (teamId === t.home ? matchOptions.home_players : matchOptions.away_players) || [];
-  const st = matchLineupState[teamId] || {};
-  const picked = all.filter((p) => st[p.player_id]).map((p) => Object.assign({}, p, { picked: true }));
+  const all = teamPlayersOf(teamId);
+  const st = lineupStateOf(teamId);
+  const played = Object.assign({}, st.starters);
+  st.subs.forEach((s) => { if (s.in) played[s.in] = true; });
+  const picked = all.filter((p) => played[p.player_id]).map((p) => Object.assign({}, p, { picked: true }));
   return picked.length ? picked : all;
 }
 
 /**
- * 先発に入れた GK。起用GK の初期値にする。
+ * 出場した GK。先発の GK、続いて交代で入った GK（入った順）。
  *
  * @param {string} teamId
- * @returns {string} player_id。いなければ空文字
+ * @returns {string[]} player_id
  */
-function startingGkOf(teamId) {
-  const st = matchLineupState[teamId] || {};
-  const hit = matchPlayersOf(teamId).find((p) => st[p.player_id] === LINEUP_STARTER && p.position === 'GK');
-  return hit ? hit.player_id : '';
+function lineupGksOf(teamId) {
+  const st = lineupStateOf(teamId);
+  const isGk = {};
+  teamPlayersOf(teamId).forEach((p) => { if (p.position === 'GK') isGk[p.player_id] = true; });
+  const starters = teamPlayersOf(teamId)
+    .filter((p) => st.starters[p.player_id] && isGk[p.player_id])
+    .map((p) => p.player_id);
+  const subs = st.subs.filter((s) => s.in && isGk[s.in]).map((s) => s.in);
+  return starters.concat(subs.filter((pid) => starters.indexOf(pid) === -1));
 }
 
 /**
  * 出場選手を選んだあと、起用GK の欄を組み直す。
  *
- * 候補を出場選手に絞り直し、まだ選んでいない欄には先発の GK を入れる。
- * 出場選手から外した選手が選ばれていたら、先発の GK に置き換える。
+ * 出場した GK（先発の GK と、交代で入った GK）を1人1行で入れる。
+ * 入力済みのセーブ数は選手ごとに引き継ぐ。GK 登録でない選手を手で選んだ行は、
+ * その選手が出場していれば残す（特例で守った場合）。
+ * 出場選手の無いチーム（古い試合の訂正）は、今の行をそのまま残す。
  */
 function syncGkRowsToLineup() {
   const box = document.getElementById('mt-gks');
@@ -5103,43 +5335,76 @@ function syncGkRowsToLineup() {
   }));
   box.innerHTML = '';
 
-  if (prev.length === 0) {
-    ensureGkRows();
-    return;
-  }
-  prev.forEach((g) => {
-    const inLineup = g.player && matchPlayersOf(g.team).some((p) => p.player_id === g.player);
-    addGkRow(g.team, inLineup ? g.player : startingGkOf(g.team), g.saves);
+  const t = currentMatchTeams();
+  [t.home, t.away].forEach((tid) => {
+    if (!tid) return;
+    const mine = prev.filter((g) => g.team === tid);
+    const played = matchPlayersOf(tid).map((p) => p.player_id);
+    const savesOf = {};
+    mine.forEach((g) => { if (g.player && savesOf[g.player] === undefined) savesOf[g.player] = g.saves; });
+
+    const gks = lineupGksOf(tid);
+    const extra = [];
+    mine.forEach((g) => {
+      if (g.player && played.indexOf(g.player) !== -1 && gks.indexOf(g.player) === -1 &&
+          extra.indexOf(g.player) === -1) extra.push(g.player);
+    });
+    const list = gks.concat(extra);
+
+    if (list.length === 0) {
+      addGkRow(tid, '', mine.length ? mine[0].saves : 0);
+      return;
+    }
+    // 先発の GK を選び直したときなど、行の選手が出場選手から外れたら、
+    // その行のセーブ数は新しく入った GK に回す（入れ直しの手間を省く）
+    const orphan = mine.filter((g) => !g.player || played.indexOf(g.player) === -1).map((g) => g.saves);
+    list.forEach((pid) => {
+      const saves = savesOf[pid] !== undefined ? savesOf[pid] : orphan.shift();
+      addGkRow(tid, pid, saves);
+    });
   });
 }
 
 /**
- * 1チームぶんの出場選手を、選手一覧の順で { name, role } にして返す（確認画面用）。
+ * 1チームぶんの出場選手を { name, role, replaced_name } にして返す（確認画面用）。
+ * 先発は選手一覧の順、途中出場は交代した順。
  *
  * @param {string} teamId
  * @returns {Object[]}
  */
 function lineupOfTeam(teamId) {
-  const st = matchLineupState[teamId] || {};
-  return matchPlayersOf(teamId)
-    .filter((p) => st[p.player_id])
-    .map((p) => ({ name: p.name, role: st[p.player_id] }));
+  const st = lineupStateOf(teamId);
+  const nameOf = {};
+  teamPlayersOf(teamId).forEach((p) => { nameOf[p.player_id] = p.name; });
+  const starters = teamPlayersOf(teamId)
+    .filter((p) => st.starters[p.player_id])
+    .map((p) => ({ name: p.name, role: LINEUP_STARTER, replaced_name: '' }));
+  const subs = st.subs
+    .filter((s) => s.in)
+    .map((s) => ({ name: nameOf[s.in] || s.in, role: LINEUP_SUB, replaced_name: s.out ? (nameOf[s.out] || s.out) : '' }));
+  return starters.concat(subs);
 }
 
 /**
- * 出場選手を「先発」「途中出場」の2行で返す（確認画面と試合一覧の明細）。
+ * 出場選手を「先発」と「交代（OUT → IN）」で返す（確認画面と試合一覧の明細）。
  *
- * @param {Object[]} list { name, role } の配列（1チームぶん）
+ * @param {Object[]} list { name, role, replaced_name } の配列（1チームぶん。途中出場は交代した順）
  * @returns {string} HTML
  */
 function lineupNamesHtml(list) {
-  const names = (role) => list.filter((l) => l.role === role).map((l) => esc(l.name)).join('、');
-  const starters = names(LINEUP_STARTER);
-  const subs = names(LINEUP_SUB);
+  const starters = list.filter((l) => l.role === LINEUP_STARTER).map((l) => esc(l.name)).join('、');
+  const subs = list.filter((l) => l.role === LINEUP_SUB);
+  const subHtml = subs.length === 0
+    ? '<span class="muted">なし</span>'
+    : '<ol class="sub-names">' + subs.map((l) =>
+      '<li>' + (l.replaced_name
+        ? '<span class="sub-tag is-out">OUT</span>' + esc(l.replaced_name) +
+          '<span class="sub-arrow">→</span>'
+        : '<span class="muted">（退いた選手の記録なし）</span>') +
+      '<span class="sub-tag is-in">IN</span>' + esc(l.name) + '</li>').join('') + '</ol>';
   return '<p class="lineup-names"><span class="lineup-names-label">先発</span>' +
     (starters || '<span class="muted">—</span>') + '</p>' +
-    '<p class="lineup-names"><span class="lineup-names-label">途中出場</span>' +
-    (subs || '<span class="muted">なし</span>') + '</p>';
+    '<div class="lineup-names"><span class="lineup-names-label">交代</span>' + subHtml + '</div>';
 }
 
 /**
@@ -5422,12 +5687,16 @@ function collectMatchPayload() {
     added_time: r.querySelector('.goal-added').value.trim(),
   }));
 
-  // 出場選手。並びは選手一覧の順（GK から）にそろえる
+  // 出場選手。先発は選手一覧の順（GK から）、途中出場は交代した順（サーバーはこの順で交代をたどる）
   const lineups = [];
   [t.home, t.away].forEach((tid) => {
-    const st = matchLineupState[tid] || {};
-    matchPlayersOf(tid).forEach((p) => {
-      if (st[p.player_id]) lineups.push({ team_id: tid, player_id: p.player_id, role: st[p.player_id] });
+    if (!tid) return;
+    const st = lineupStateOf(tid);
+    teamPlayersOf(tid).forEach((p) => {
+      if (st.starters[p.player_id]) lineups.push({ team_id: tid, player_id: p.player_id, role: LINEUP_STARTER });
+    });
+    st.subs.forEach((s) => {
+      if (s.in) lineups.push({ team_id: tid, player_id: s.in, role: LINEUP_SUB, replaced_id: s.out });
     });
   });
 
@@ -5673,6 +5942,7 @@ function resetMatchForm() {
   if (sel) sel.value = '';
 
   renderLineupInputs();
+  renderSubInputs();
   ensureGkRows();
   renderGoalRows();
   goMatchStep(1);
@@ -5724,13 +5994,19 @@ async function startCorrection(matchId) {
   await loadMatchOptions();
   applyForfeitToForm();
 
-  // 出場選手を反映。得点者・GK の候補はこの中に絞られるので、得点者より先に入れる
-  lineups.forEach((l) => { lineupStateOf(l.team_id)[l.player_id] = l.role; });
+  // 出場選手を反映。得点者・GK の候補はこの中に絞られるので、得点者より先に入れる。
+  // 途中出場はシートの並び（交代した順）のまま交代の行にする
+  lineups.forEach((l) => {
+    const st = lineupStateOf(l.team_id);
+    if (l.role === LINEUP_SUB) st.subs.push({ out: l.replaced_id || '', in: l.player_id });
+    else st.starters[l.player_id] = true;
+  });
   correctingLegacy = {
     lineup: !match.forfeit && lineups.length === 0,
     minute: goals.some((g) => g.minute === null),
   };
   renderLineupInputs();
+  renderSubInputs();
   // 前の入力が枠に残らないよう、得点者の枠は空から作り直す
   document.getElementById('mt-goals').innerHTML = '';
   renderGoalRows();

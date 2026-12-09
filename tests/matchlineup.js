@@ -23,13 +23,19 @@ function env() {
   return e;
 }
 
-/** GK・FW と控え9名で先発11名。subs は途中出場 */
+/**
+ * GK・FW と控え9名で先発11名。subs は途中出場。
+ * 文字列なら先発の pK_9, pK_8 … と順に交代させる。{ in, out } なら退く選手を指定する
+ */
 function lineup(k, subs) {
   const team = 't_' + k;
   const starters = ['p' + k + '_gk', 'p' + k + '_fw'];
   for (let i = 1; i <= 9; i++) starters.push('p' + k + '_' + i);
   return starters.map((pid) => ({ team_id: team, player_id: pid, role: '先発' }))
-    .concat((subs || []).map((pid) => ({ team_id: team, player_id: pid, role: '途中出場' })));
+    .concat((subs || []).map((s, i) => {
+      const pair = typeof s === 'string' ? { in: s, out: 'p' + k + '_' + (9 - i) } : s;
+      return { team_id: team, player_id: pair.in, role: '途中出場', replaced_id: pair.out };
+    }));
 }
 
 function payload(over) {
@@ -373,6 +379,93 @@ t('申請中・不戦の試合は得点・失点時間に入らない', () => {
   const d = e.getTeamStats('ORG', { season_id: 's2' }).data;
   eq(d.match_count, 0);
   eq([d.time_extra_count, d.time_unknown_count], [0, 0]);
+});
+
+// =============================================================================
+// 交代（途中出場 ⇔ 退いた選手）
+// =============================================================================
+
+t('途中出場には交代で退いた選手が要る（申請）', () => {
+  const e = env();
+  const lu = lineup('A').concat([{ team_id: 't_A', player_id: 'pA_10', role: '途中出場' }]).concat(lineup('B'));
+  const r = submit(e, { lineups: lu, goals: [{ team_id: 't_A', scorer_id: 'pA_fw', assist_id: '', minute: 23 }] });
+  eq(r.ok, false);
+  ok(errOf(r).indexOf('OUT') !== -1, r.error);
+});
+
+t('退いた選手はその時点でピッチにいる同じチームの選手', () => {
+  const e = env();
+  // 出場していない控え
+  let r = submit(e, { lineups: lineup('A', [{ in: 'pA_10', out: 'pA_11' }]).concat(lineup('B')) });
+  ok(errOf(r).indexOf('ピッチにいません') !== -1, r.error);
+  // 相手チームの選手
+  r = submit(e, { lineups: lineup('A', [{ in: 'pA_10', out: 'pB_1' }]).concat(lineup('B')) });
+  ok(errOf(r).indexOf('ピッチにいません') !== -1, r.error);
+  // 自分自身
+  r = submit(e, { lineups: lineup('A', [{ in: 'pA_10', out: 'pA_10' }]).concat(lineup('B')) });
+  ok(errOf(r).indexOf('同じ') !== -1, r.error);
+});
+
+t('途中出場した選手をさらに交代させられる', () => {
+  const e = env();
+  const lu = lineup('A', [{ in: 'pA_10', out: 'pA_9' }, { in: 'pA_11', out: 'pA_10' }]).concat(lineup('B'));
+  const r = submit(e, { lineups: lu });
+  eq(r.ok, true, r.error);
+
+  const d = e.getMatchDetail('ORG', { match_id: r.data.match_id }).data;
+  const subs = d.lineups.filter((l) => l.team_id === 't_A' && l.role === '途中出場');
+  eq(subs.map((l) => [l.player_id, l.replaced_id, l.replaced_name]),
+    [['pA_10', 'pA_9', 'pA_9'], ['pA_11', 'pA_10', 'pA_10']]);
+  eq(d.lineups.find((l) => l.player_id === 'pA_1').replaced_id, '');
+
+  e.approveMatch('ORG', { match_id: r.data.match_id });
+  const g = e.getRankings('ORG', { season_id: 's2' }).data.goals.find((x) => x.player_id === 'pA_fw');
+  eq(g.apps, 1);
+});
+
+t('交代の順番が逆（入る前に退く）なら断る', () => {
+  const e = env();
+  const lu = lineup('A', [{ in: 'pA_11', out: 'pA_10' }, { in: 'pA_10', out: 'pA_9' }]).concat(lineup('B'));
+  const r = submit(e, { lineups: lu });
+  eq(r.ok, false);
+  ok(errOf(r).indexOf('ピッチにいません') !== -1, r.error);
+});
+
+t('一度退いた選手は、もう一度退けない', () => {
+  const e = env();
+  const lu = lineup('A', [{ in: 'pA_10', out: 'pA_9' }, { in: 'pA_11', out: 'pA_9' }]).concat(lineup('B'));
+  const r = submit(e, { lineups: lu });
+  eq(r.ok, false);
+  ok(errOf(r).indexOf('ピッチにいません') !== -1, r.error);
+});
+
+t('先発の行に送られた replaced_id は捨てる', () => {
+  const e = env();
+  const lu = lineup('A').map((l, i) => (i === 0 ? Object.assign({}, l, { replaced_id: 'pA_12' }) : l)).concat(lineup('B'));
+  const r = submit(e, { lineups: lu });
+  eq(r.ok, true, r.error);
+  const d = e.getMatchDetail('ORG', { match_id: r.data.match_id }).data;
+  eq(d.lineups.filter((l) => l.replaced_id).length, 0);
+});
+
+t('訂正では退いた選手の無い途中出場も通す（古い入力）', () => {
+  const e = env();
+  const mid = submit(e).data.match_id;
+  const lu = lineup('A').concat([{ team_id: 't_A', player_id: 'pA_10', role: '途中出場' }]).concat(lineup('B'));
+  const r = e.correctMatch('ORG', Object.assign({ match_id: mid }, payload({ lineups: lu })));
+  eq(r.ok, true, r.error);
+});
+
+t('交代の列が無ければ申請を断る', () => {
+  const e = env();
+  const s = e.__store.MatchLineups;
+  const idx = s.values[0].indexOf('replaced_id');
+  s.values.forEach((row) => row.splice(idx, 1));
+  const r = submit(e);
+  eq(r.ok, false);
+  ok(errOf(r).indexOf('replaced_id') !== -1, r.error);
+  // 交代が無ければ列が無くても通る
+  eq(submit(e, { lineups: lineup('A').concat(lineup('B')) }).ok, true);
 });
 
 // =============================================================================

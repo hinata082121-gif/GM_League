@@ -744,10 +744,10 @@ body {
   margin-top: 2px;
 }
 
-/* ---------- 試合結果の入力（4画面） ---------- */
+/* ---------- 試合結果の入力（6画面） ---------- */
 
 /* 今どこにいて、あと何が残っているかを常に出す。
-   4画面に分けると、途中で全体像が見えなくなるため */
+   画面を分けると、途中で全体像が見えなくなるため */
 .wizard-steps {
   display: flex;
   flex-wrap: wrap;
@@ -919,7 +919,7 @@ body {
   color: var(--color-primary);
 }
 
-/* ---------- 出場選手（試合報告の第2画面）---------- */
+/* ---------- 出場選手（試合報告の第2画面：スタメン／第3画面：交代）---------- */
 .lineup-side {
   border: 1px solid var(--color-border);
   border-radius: var(--radius);
@@ -966,21 +966,42 @@ body {
   gap: 4px 12px;
 }
 
+/* 行ごと押せるボタン。指で押しやすいよう高さを取る */
 .lineup-row {
   display: flex;
   align-items: center;
   gap: 6px;
+  width: 100%;
   min-width: 0;
+  min-height: 44px;
   padding: 4px 6px;
+  font-family: inherit;
+  font-size: inherit;
+  color: inherit;
+  text-align: left;
+  background: none;
+  border: 1px solid transparent;
   border-radius: var(--radius);
+  cursor: pointer;
+}
+
+.lineup-row:hover {
+  border-color: var(--color-border);
 }
 
 .lineup-row.is-starter {
   background: #e8f0fe;
 }
 
-.lineup-row.is-sub {
-  background: #e6f4ea;
+.lineup-msg {
+  margin: 0 0 6px;
+  font-size: 0.8rem;
+  font-weight: 700;
+  color: var(--color-danger);
+}
+
+.lineup-msg:empty {
+  display: none;
 }
 
 .lineup-row .pos {
@@ -996,11 +1017,14 @@ body {
   font-size: 0.88rem;
 }
 
-/* 指で押しやすい大きさにする */
+/* 先発に入れたかの印。行ごと押すので、ここ自体はボタンではない */
 .lineup-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   flex-shrink: 0;
   min-width: 48px;
-  min-height: 36px;
+  min-height: 32px;
   padding: 4px 8px;
   font-family: inherit;
   font-size: 0.8rem;
@@ -1018,10 +1042,92 @@ body {
   border-color: var(--color-primary);
 }
 
-.lineup-btn.is-active[data-role="途中出場"] {
+/* 交代：1件ごとに OUT と IN を選ぶ。スマホは1列、広い画面は並べる */
+.sub-count {
+  font-size: 0.82rem;
+  font-weight: 700;
+  color: var(--color-text-sub);
+}
+
+.sub-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.sub-row {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  padding: 8px;
+  background: var(--color-bg);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius);
+}
+
+.sub-row-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.sub-no {
+  font-size: 0.82rem;
+  font-weight: 700;
+}
+
+.sub-field {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  margin: 0;
+}
+
+.sub-field select {
+  flex: 1;
+  min-width: 0;
+}
+
+.sub-tag {
+  display: inline-block;
+  flex-shrink: 0;
+  min-width: 2.8em;
+  padding: 1px 4px;
+  font-size: 0.7rem;
+  font-weight: 700;
+  line-height: 1.5;
+  text-align: center;
   color: #fff;
+  border-radius: var(--radius);
+}
+
+.sub-tag.is-out {
+  background: var(--color-danger);
+}
+
+.sub-tag.is-in {
   background: var(--color-success);
-  border-color: var(--color-success);
+}
+
+/* 確認画面・明細の交代（1件1行） */
+.sub-names {
+  margin: 2px 0 0;
+  padding-left: 1.6em;
+}
+
+.sub-names li {
+  margin: 2px 0;
+}
+
+.sub-names .sub-tag {
+  margin-right: 4px;
+}
+
+.sub-arrow {
+  margin: 0 6px;
+  color: var(--color-text-sub);
 }
 
 /* 確認画面・明細の出場選手（先発／途中出場の2行） */

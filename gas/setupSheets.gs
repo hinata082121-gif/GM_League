@@ -298,6 +298,7 @@ function _getSheetDefinitions() {
         "team_id",    // string
         "player_id",  // string
         "role",       // string  先発 / 途中出場
+        "replaced_id", // string  交代で退いた選手
       ],
     },
     {

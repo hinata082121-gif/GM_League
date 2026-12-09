@@ -24,6 +24,8 @@
  *   - correctMatch は承認済みも含め全項目を差し替える
  *   - 出場選手（MatchLineups）は両チームとも先発 lineup_starters 名（既定11）。
  *     得点者・アシスト・起用GK は出場選手の中から選ぶ
+ *   - 途中出場の行は replaced_id（交代で退いた選手）を持つ。行の並びが交代した順。
+ *     退く選手はその時点でピッチにいる選手（先発か、それより前に途中出場した選手）
  *   - 得点時間は MatchGoals.minute / added_time（45+2 なら 45 と 2）
  *   - 申請（submitMatchResult）では出場選手と得点時間を必須にする。
  *     訂正（correctMatch）は入力が無くても通す。機能を足す前の試合を直せるようにするため
@@ -190,6 +192,10 @@ function _matchDetailSheetError(p) {
   if (p.lineups.length > 0) {
     var lh = _sheetHeadersOrNull("MatchLineups");
     if (!lh || lh.indexOf("role") === -1) return "MatchLineups シートがありません。" + fix;
+    var paired = p.lineups.some(function (l) { return l.replaced_id; });
+    if (paired && lh.indexOf("replaced_id") === -1) {
+      return "MatchLineups シートに交代の列（replaced_id）がありません。" + fix;
+    }
   }
   var timed = p.goals.some(function (g) { return g.minute !== ""; });
   if (timed) {
@@ -553,17 +559,21 @@ function getMatchDetail(token, payload) {
     positions[_str(p.player_id)] = _str(p.position);
   });
 
+  // 並びはシートの順のまま。途中出場の行は交代した順に並んでいる
   var lineups = [];
   _lineupRows().forEach(function (l) {
     if (_str(l.match_id) !== matchId) return;
     var pid = _str(l.player_id);
+    var rid = _str(l.replaced_id);
     lineups.push({
-      team_id:   _str(l.team_id),
-      team_name: teamNames[_str(l.team_id)] || _str(l.team_id),
-      player_id: pid,
-      name:      nameOf(pid),
-      position:  positions[pid] || "",
-      role:      _str(l.role),
+      team_id:       _str(l.team_id),
+      team_name:     teamNames[_str(l.team_id)] || _str(l.team_id),
+      player_id:     pid,
+      name:          nameOf(pid),
+      position:      positions[pid] || "",
+      role:          _str(l.role),
+      replaced_id:   rid,
+      replaced_name: rid ? nameOf(rid) : "",
     });
   });
 
@@ -852,6 +862,45 @@ function _validateLineups(p, rosterOf, strict) {
       return sides[k][1] + "の先発が " + n + " 名です。" + need + " 名にしてください。";
     }
   }
+  return _validateSubstitutions(p, strict);
+}
+
+/**
+ * 交代を検証する。問題なければ空文字。
+ *
+ * 途中出場の行の並びを交代した順として、1件ずつピッチの顔ぶれを入れ替えていく。
+ * 退く選手（replaced_id）は、その時点でピッチにいる同じチームの選手であること。
+ * 途中出場した選手をさらに交代させるときは、その選手が入った行より後に置く。
+ * 訂正（strict でない）では replaced_id の無い途中出場も通す（古い入力を直せるように）。
+ *
+ * @param {Object} p
+ * @param {boolean} strict
+ * @returns {string}
+ */
+function _validateSubstitutions(p, strict) {
+  var onPitch = {};
+  p.lineups.forEach(function (l) {
+    if (l.role === LINEUP_STARTER) onPitch[_pairKey(l.team_id, l.player_id)] = true;
+  });
+
+  for (var i = 0; i < p.lineups.length; i++) {
+    var s = p.lineups[i];
+    if (s.role !== LINEUP_SUB) continue;
+    var inKey = _pairKey(s.team_id, s.player_id);
+    if (!s.replaced_id) {
+      if (strict) return "途中出場の選手と交代で退いた選手（OUT）を選んでください。";
+      onPitch[inKey] = true;
+      continue;
+    }
+    if (s.replaced_id === s.player_id) return "交代で入った選手と退いた選手が同じです。";
+    var outKey = _pairKey(s.team_id, s.replaced_id);
+    if (!onPitch[outKey]) {
+      return "交代で退いた選手が、その時点でピッチにいません。" +
+        "先発か、その交代より前に途中出場した同じチームの選手を選んでください。";
+    }
+    delete onPitch[outKey];
+    onPitch[inKey] = true;
+  }
   return "";
 }
 
@@ -937,10 +986,12 @@ function _normalizeMatchPayload(payload) {
   });
 
   var lineups = (payload.lineups || []).map(function (l) {
+    var role = _str(l.role);
     return {
-      team_id:   _str(l.team_id),
-      player_id: _str(l.player_id),
-      role:      _str(l.role),
+      team_id:     _str(l.team_id),
+      player_id:   _str(l.player_id),
+      role:        role,
+      replaced_id: role === LINEUP_SUB ? _str(l.replaced_id) : "",
     };
   });
 
@@ -1108,10 +1159,11 @@ function _writeMatchChildren(matchId, p) {
 
   var lineupRows = (p.lineups || []).map(function (l) {
     return {
-      match_id:  matchId,
-      team_id:   l.team_id,
-      player_id: l.player_id,
-      role:      l.role,
+      match_id:    matchId,
+      team_id:     l.team_id,
+      player_id:   l.player_id,
+      role:        l.role,
+      replaced_id: l.replaced_id || "",
     };
   });
 

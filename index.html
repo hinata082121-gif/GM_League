@@ -500,10 +500,11 @@
 
           <ol class="wizard-steps" id="mt-steps">
             <li data-step="1"><span class="wizard-no">1</span>対戦とスコア</li>
-            <li data-step="2"><span class="wizard-no">2</span>出場選手</li>
-            <li data-step="3"><span class="wizard-no">3</span>得点者とGK</li>
-            <li data-step="4"><span class="wizard-no">4</span>チームスタッツ</li>
-            <li data-step="5"><span class="wizard-no">5</span>確認</li>
+            <li data-step="2"><span class="wizard-no">2</span>スタメン</li>
+            <li data-step="3"><span class="wizard-no">3</span>交代</li>
+            <li data-step="4"><span class="wizard-no">4</span>得点者とGK</li>
+            <li data-step="5"><span class="wizard-no">5</span>チームスタッツ</li>
+            <li data-step="6"><span class="wizard-no">6</span>確認</li>
           </ol>
 
           <!-- ── 第1画面: 対戦カードの確認とスコア ── -->
@@ -592,37 +593,51 @@
 
           <!-- ── 第2画面: 出場選手（先発・途中出場） ── -->
           <div class="wizard-pane" data-step="2" style="display:none;">
-            <h3 class="sub-head">出場選手</h3>
+            <h3 class="sub-head">スタメン</h3>
             <p class="muted note-sm">
-              両チームとも、先発と途中出場した選手を選んでください。先発は11名です。
+              両チームとも、先発した11名を選んでください。選手を押すと先発に入り、もう一度押すと外れます。
               「前の試合のスタメンを入れる」で、直近に報告した試合の先発をまとめて入れられます。
+              途中出場は次の画面で入れます。
             </p>
             <div id="mt-lineups"></div>
           </div>
 
-          <!-- ── 第3画面: 得点者・アシスト・得点時間と起用GK ── -->
+          <!-- ── 第3画面: 交代 ── -->
           <div class="wizard-pane" data-step="3" style="display:none;">
+            <h3 class="sub-head">交代</h3>
+            <p class="muted note-sm">
+              交代した順に、上から1件ずつ「＋ 交代を追加」で入れてください。
+              OUT は退いた選手、IN は入った選手です。OUT はその時点でピッチにいる選手から選べます。
+              途中出場した選手をさらに交代させるときは、その選手が入った交代より下の行で OUT に選んでください。
+              交代がなければ、そのまま「次へ」で進めます。
+            </p>
+            <div id="mt-subs"></div>
+          </div>
+
+          <!-- ── 第4画面: 得点者・アシスト・得点時間と起用GK ── -->
+          <div class="wizard-pane" data-step="4" style="display:none;">
             <h3 class="sub-head">得点者とアシスト</h3>
             <p class="muted note-sm">
-              第1画面で入力したスコアの数だけ枠が出ます。選べるのは第2画面で選んだ出場選手です。
+              第1画面で入力したスコアの数だけ枠が出ます。選べるのはスタメンと交代で入った選手です。
               得点時間は分を入れます。45+2 のようなアディショナルタイムの得点は「45」と「2」に分けて入れてください。
             </p>
             <div id="mt-goals"></div>
 
             <h3 class="sub-head">起用 GK とセーブ数</h3>
+            <p class="muted note-sm">スタメンの GK と、交代で入った GK が最初から入っています。</p>
             <div id="mt-gks"></div>
             <button type="button" id="mt-add-gk" class="btn btn-secondary btn-sm">GK を追加</button>
           </div>
 
-          <!-- ── 第4画面: チームスタッツ ── -->
-          <div class="wizard-pane" data-step="4" style="display:none;">
+          <!-- ── 第5画面: チームスタッツ ── -->
+          <div class="wizard-pane" data-step="5" style="display:none;">
             <h3 class="sub-head">チームスタッツ</h3>
             <p class="muted note-sm">eFootball のリザルト画面を上から順に写せる並びです。</p>
             <div id="mt-shots"></div>
           </div>
 
-          <!-- ── 第5画面: 確認 ── -->
-          <div class="wizard-pane" data-step="5" style="display:none;">
+          <!-- ── 第6画面: 確認 ── -->
+          <div class="wizard-pane" data-step="6" style="display:none;">
             <h3 class="sub-head">この内容で申請します</h3>
             <div id="mt-review"></div>
           </div>
