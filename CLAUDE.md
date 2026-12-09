@@ -236,6 +236,17 @@ Season12 を後から取り込んだため並びが番号順でなく、Season16
 - 杯で両者不戦敗のレグがあれば両チーム敗退。次のラウンドの相手は試合なしで勝ち上がる（`walkover`）。
   このタイは Matches に無いので、`getTournament` が表から補う
 
+## 出場選手（MatchLineups）と得点時間（MatchGoals.minute / added_time）
+
+- **申請では必須、訂正では必須にしない**（`_validateMatchPayload` の `strict`）。訂正まで必須にすると
+  Season15 以前の試合（どちらも無い）を直せなくなる。テストの古い申請は `tests/lineup-fixture.js` の `autoLineups` で補う
+- 出場選手を入れたチームは、得点者・アシスト・起用GK をその中から選ぶ
+- **MatchLineups は `_lineupRows()` で読む。** `getSheetData` で直接読むと、setupAll 前（シートが無い）に
+  順位・成績・明細まで止まる。書き込み前は `_matchDetailSheetError` でシートと列を確かめる
+- 得点・失点時間の区分は `GOAL_TIME_BUCKETS`（api_match.gs）が正。画面は `getTeamStats` の `time_buckets` を使い、
+  区分を直書きしない。合計（`total`）は延長・不明を含めてスコアの合計と一致させる
+- 個人成績の出場試合数は出場選手のある試合だけ。GK の1試合あたりセーブの分母には使っていない
+
 ## エントリー追加（第一次移籍期間の初日だけ）
 
 自クラブのエントリー外を有償で足す（19歳以上5,000万・18歳以下2,500万、`api_entrychange.gs`）。

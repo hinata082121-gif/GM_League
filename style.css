@@ -888,6 +888,173 @@ body {
   color: var(--color-text-sub);
 }
 
+/* 得点時間。「分」と「+AT」の2つの小さな数字欄。16px 未満だと iPhone が拡大する */
+.goal-time input {
+  width: 64px;
+  min-height: 40px;
+  padding: 6px 8px;
+  font-family: inherit;
+  font-size: 1rem;
+  font-weight: 600;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius);
+  background: var(--color-surface);
+}
+
+.goal-time-plus,
+.goal-time-unit {
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--color-text-sub);
+}
+
+/* 試合一覧の明細の得点時間 */
+.goal-min {
+  display: inline-block;
+  min-width: 3.2em;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-primary);
+}
+
+/* ---------- 出場選手（試合報告の第2画面）---------- */
+.lineup-side {
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius);
+  background: var(--color-surface);
+  padding: 10px 12px;
+  margin-bottom: 12px;
+}
+
+.lineup-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 12px;
+  margin-bottom: 8px;
+}
+
+.lineup-team {
+  font-weight: 700;
+}
+
+.lineup-count {
+  font-size: 0.82rem;
+  font-weight: 700;
+  color: var(--color-danger);
+  font-variant-numeric: tabular-nums;
+}
+
+.lineup-count.is-ok {
+  color: var(--color-success);
+}
+
+.lineup-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+/* スマホは1列、広い画面は2〜3列。名前が長くても枠からはみ出さないよう省略する */
+.lineup-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 4px 12px;
+}
+
+.lineup-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 4px 6px;
+  border-radius: var(--radius);
+}
+
+.lineup-row.is-starter {
+  background: #e8f0fe;
+}
+
+.lineup-row.is-sub {
+  background: #e6f4ea;
+}
+
+.lineup-row .pos {
+  flex-shrink: 0;
+}
+
+.lineup-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.88rem;
+}
+
+/* 指で押しやすい大きさにする */
+.lineup-btn {
+  flex-shrink: 0;
+  min-width: 48px;
+  min-height: 36px;
+  padding: 4px 8px;
+  font-family: inherit;
+  font-size: 0.8rem;
+  font-weight: 700;
+  color: var(--color-text-sub);
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius);
+  cursor: pointer;
+}
+
+.lineup-btn.is-active[data-role="先発"] {
+  color: #fff;
+  background: var(--color-primary);
+  border-color: var(--color-primary);
+}
+
+.lineup-btn.is-active[data-role="途中出場"] {
+  color: #fff;
+  background: var(--color-success);
+  border-color: var(--color-success);
+}
+
+/* 確認画面・明細の出場選手（先発／途中出場の2行） */
+.lineup-names {
+  font-size: 0.82rem;
+  margin: 2px 0;
+}
+
+.lineup-names-label {
+  display: inline-block;
+  min-width: 4.5em;
+  margin-right: 6px;
+  font-size: 0.75rem;
+  font-weight: 700;
+  color: var(--color-text-sub);
+}
+
+.lineup-review {
+  margin-bottom: 8px;
+}
+
+/* 得点・失点時間の表：前半・後半のまとまりと、計の列 */
+.data-table th.tt-group {
+  text-align: center;
+  font-size: 0.75rem;
+  color: var(--color-text-sub);
+  border-bottom: none;
+}
+
+.data-table td.tt-sum {
+  font-weight: 700;
+}
+
 /* 期間ごとの区切り（第1・2節 10/16〜10/21 など） */
 .fixture-period {
   margin-bottom: 14px;

@@ -1215,6 +1215,7 @@ function renderArchiveRankings(d) {
     return '<p class="muted">承認済みの試合がありませんでした。</p>';
   }
 
+  const showApps = d.lineup_match_count > 0;
   const table = (title, list, key, unit) => {
     if (!list || list.length === 0) {
       return '<div><h4 class="rank-title">' + esc(title) + '</h4><p class="muted">該当なし</p></div>';
@@ -1225,6 +1226,7 @@ function renderArchiveRankings(d) {
         <td><span class="pos pos-${esc(r.position)}">${esc(r.position)}</span> ${esc(r.name)}</td>
         <td class="muted">${esc(r.team_name)}</td>
         <td class="num"><strong>${esc(r[key])}</strong>${esc(unit)}</td>
+        ${showApps ? '<td class="num muted">出場 ' + esc(r.apps || 0) + '</td>' : ''}
       </tr>`).join('');
 
     return '<div><h4 class="rank-title">' + esc(title) + '</h4>' +
@@ -4167,11 +4169,29 @@ let correctingMatchId = null;
 /** GK 入力欄の行数（チームごと） */
 let gkRowSeq = 0;
 
-/** 今開いている入力画面（1〜4） */
+/** 今開いている入力画面（1〜5） */
 let matchStep = 1;
 
 /** getFixtures の結果。節から対戦相手を引くのに使う */
 let matchFixtures = null;
+
+/** 入力画面の番号。1 が対戦とスコア、最後が確認 */
+const MATCH_STEP_LINEUP = 2;
+const MATCH_STEP_GOALS = 3;
+const MATCH_LAST_STEP = 5;
+
+/** MatchLineups.role */
+const LINEUP_STARTER = '先発';
+const LINEUP_SUB = '途中出場';
+
+/** 出場選手の選択。team_id → { player_id: '先発' | '途中出場' } */
+let matchLineupState = {};
+
+/**
+ * 訂正で読み込んだ試合に、出場選手・得点時間が入っていなかったか。
+ * 入力を始める前の試合は、入れずに訂正できるようにする（サーバーも訂正では求めない）。
+ */
+let correctingLegacy = { lineup: false, minute: false };
 
 /**
  * ポジションの大区分。**FW を先頭にする。**
@@ -4219,9 +4239,10 @@ async function renderMatch() {
     document.getElementById('mt-home-score').oninput = renderGoalRows;
     document.getElementById('mt-away-score').oninput = renderGoalRows;
     document.getElementById('mt-add-gk').onclick = () => addGkRow();
-    // 不戦は第2・第3画面を使わないので、確認画面から戻ると第1画面に戻る
+    document.getElementById('mt-lineups').onclick = onLineupClick;
+    // 不戦は出場選手・得点者・スタッツの画面を使わないので、確認画面から戻ると第1画面に戻る
     document.getElementById('mt-back').onclick = () =>
-      goMatchStep(matchStep === 4 && currentForfeit() ? 1 : matchStep - 1);
+      goMatchStep(matchStep === MATCH_LAST_STEP && currentForfeit() ? 1 : matchStep - 1);
     document.getElementById('mt-forfeit').onchange = onForfeitChange;
     document.getElementById('mt-next').onclick = onMatchNext;
     document.getElementById('mt-submit').onclick = onSubmitMatch;
@@ -4265,13 +4286,14 @@ function prefetchMatchView() {
 /**
  * 指定の入力画面を開く。
  *
- * 4画面に分けているのは、1画面に全部並べると入力漏れに気づきにくいため。
+ * 5画面に分けているのは、1画面に全部並べると入力漏れに気づきにくいため。
  * スコアが決まってから得点者の枠を出すことで、件数の不一致が構造的に起きない。
+ * 出場選手を先に選ぶのは、得点者・GK の候補をその中に絞るため。
  *
- * @param {number} step 1〜4
+ * @param {number} step 1〜5
  */
 function goMatchStep(step) {
-  matchStep = Math.max(1, Math.min(4, step));
+  matchStep = Math.max(1, Math.min(MATCH_LAST_STEP, step));
 
   document.querySelectorAll('#mt-steps li').forEach((li) => {
     const n = Number(li.dataset.step);
@@ -4283,12 +4305,12 @@ function goMatchStep(step) {
     pane.style.display = Number(pane.dataset.step) === matchStep ? 'block' : 'none';
   });
 
-  const last = matchStep === 4;
+  const last = matchStep === MATCH_LAST_STEP;
   document.getElementById('mt-back').style.display = matchStep === 1 ? 'none' : 'inline-block';
   document.getElementById('mt-next').style.display = last ? 'none' : 'inline-block';
   document.getElementById('mt-submit').style.display = last ? 'inline-block' : 'none';
 
-  if (matchStep === 4) renderMatchReview();
+  if (last) renderMatchReview();
 }
 
 /**
@@ -4306,18 +4328,19 @@ function onMatchNext() {
 
   setResult('mt-result', true, '');
 
-  // 不戦は得点者・スタッツ・GK を持たないので、そのまま確認画面へ
+  // 不戦は出場選手・得点者・スタッツ・GK を持たないので、そのまま確認画面へ
   if (matchStep === 1 && currentForfeit()) {
-    goMatchStep(4);
+    goMatchStep(MATCH_LAST_STEP);
     return;
   }
 
-  // スコアが決まってから枠を組み直す
-  if (matchStep === 1) {
+  if (matchStep === 1) renderLineupInputs();
+  // スコアと出場選手が決まってから枠を組み直す。得点者・GK は出場選手から選ぶ
+  if (matchStep === MATCH_STEP_LINEUP) {
     renderGoalRows();
-    ensureGkRows();
+    syncGkRowsToLineup();
   }
-  if (matchStep === 2) renderShotInputs();
+  if (matchStep === MATCH_STEP_GOALS) renderShotInputs();
 
   goMatchStep(matchStep + 1);
 }
@@ -4342,11 +4365,28 @@ function validateMatchStep(step) {
     return '';
   }
 
-  if (step === 2) {
+  if (step === MATCH_STEP_LINEUP) {
+    const t = currentMatchTeams();
+    const need = lineupStartersNeeded();
+    const sides = [[t.home, t.homeName], [t.away, t.awayName]];
+    for (const [tid, name] of sides) {
+      const st = matchLineupState[tid] || {};
+      const roles = Object.keys(st).map((k) => st[k]);
+      // 出場選手の無い古い試合の訂正は、入れずに進める（入れたチームだけ人数を確かめる）
+      if (correctingLegacy.lineup && roles.length === 0) continue;
+      const n = roles.filter((r) => r === LINEUP_STARTER).length;
+      if (n !== need) return name + 'の先発が ' + n + ' 名です。' + need + ' 名を選んでください。';
+    }
+    return '';
+  }
+
+  if (step === MATCH_STEP_GOALS) {
     const rows = [...document.querySelectorAll('.goal-row')];
     if (rows.some((r) => !r.querySelector('.goal-scorer').value)) {
       return '得点者が選ばれていない枠があります。';
     }
+    const timeErr = goalTimeError(rows);
+    if (timeErr) return timeErr;
     const gk = [...document.querySelectorAll('.gk-row')];
     if (gk.some((r) => !r.querySelector('.gk-player').value)) {
       return '起用GKが選ばれていない行があります。使わない行は削除してください。';
@@ -4690,6 +4730,7 @@ async function loadMatchOptions() {
     matchOptions.my_team ? 'none' : '';
 
   renderMatchCard();
+  renderLineupInputs();
   renderGoalRows();
   renderShotInputs();
   ensureGkRows();
@@ -4706,8 +4747,8 @@ function ensureGkRows() {
   if (!box || box.querySelectorAll('.gk-row').length > 0) return;
 
   const t = currentMatchTeams();
-  if (t.home) addGkRow(t.home);
-  if (t.away) addGkRow(t.away);
+  if (t.home) addGkRow(t.home, startingGkOf(t.home));
+  if (t.away) addGkRow(t.away, startingGkOf(t.away));
 }
 
 /**
@@ -4750,7 +4791,8 @@ function playerOptions(players, withOwnGoal, selected) {
   // 移籍などでチームを離れた選手は出さない。サーバーは移籍前の試合を後から
   // 報告できるよう全員を返すが、並べると放出した選手を誤って選んでしまう。
   // 訂正で既に選ばれている選手だけは、選択が消えないよう残す
-  const shown = (players || []).filter((p) => p.current || p.player_id === selected);
+  // 出場選手に入れた選手（picked）は、離脱していても出す（入力を始める前の試合の訂正）
+  const shown = (players || []).filter((p) => p.current || p.picked || p.player_id === selected);
   sortByPositionGroup(shown).forEach((p) => {
     const mark = p.current ? '' : '（離脱）';
     html +=
@@ -4857,6 +4899,292 @@ function bindPositionFilter(groupSel, playerSel, players, withOwnGoal, initial) 
   refill();
 }
 
+// ---------------------------------------------------------------------------
+// 出場選手（第2画面）
+// ---------------------------------------------------------------------------
+
+/**
+ * チームの出場選手の選択。無ければ作る。
+ *
+ * @param {string} teamId
+ * @returns {Object} player_id → '先発' | '途中出場'
+ */
+function lineupStateOf(teamId) {
+  if (!matchLineupState[teamId]) matchLineupState[teamId] = {};
+  return matchLineupState[teamId];
+}
+
+/** 先発の人数（Config の lineup_starters。既定11） */
+function lineupStartersNeeded() {
+  return (matchOptions && matchOptions.lineup_starters) || 11;
+}
+
+/**
+ * 出場選手の入力欄を両チームぶん組み立てる。
+ *
+ * 1人ずつ「先発」「途中」を押して選ぶ。スカッドは22〜35名いるので、
+ * プルダウンで11回選ぶより、一覧を上から押していくほうが速い。
+ * 選んだ内容は matchLineupState に持つので、画面を行き来しても消えない。
+ */
+function renderLineupInputs() {
+  const box = document.getElementById('mt-lineups');
+  if (!box || !matchOptions) return;
+
+  const t = currentMatchTeams();
+  if (!t.home || !t.away) {
+    box.innerHTML = '<p class="muted">第1画面で対戦チームを選ぶと、出場選手の欄が出ます。</p>';
+    return;
+  }
+
+  box.innerHTML =
+    lineupSideHtml(t.home, t.homeName, matchOptions.home_players, matchOptions.home_last_starters) +
+    lineupSideHtml(t.away, t.awayName, matchOptions.away_players, matchOptions.away_last_starters);
+  updateLineupCounts();
+}
+
+/**
+ * 1チームぶんの出場選手の入力欄。
+ *
+ * 移籍などで離れた選手は出さない（得点者のプルダウンと同じ）。
+ * 訂正で既に選ばれている選手だけは、選択が消えないよう残す。
+ *
+ * @param {string} teamId
+ * @param {string} teamName
+ * @param {Object[]} players
+ * @param {string[]} lastStarters 直近に報告した試合の先発
+ * @returns {string} HTML
+ */
+function lineupSideHtml(teamId, teamName, players, lastStarters) {
+  const st = lineupStateOf(teamId);
+  const shown = (players || []).filter((p) => p.current || st[p.player_id]);
+  const canCopy = (lastStarters || []).some((pid) => shown.some((p) => p.player_id === pid));
+
+  const rows = shown.map((p) => {
+    const role = st[p.player_id] || '';
+    const cls = (role === LINEUP_STARTER ? ' is-starter' : '') + (role === LINEUP_SUB ? ' is-sub' : '');
+    return `
+      <div class="lineup-row${cls}" data-team="${esc(teamId)}" data-player="${esc(p.player_id)}">
+        ${posBadge(p)}
+        <span class="lineup-name">${esc(p.name)}${p.current ? '' : '<span class="muted">（離脱）</span>'}</span>
+        <button type="button" class="lineup-btn${role === LINEUP_STARTER ? ' is-active' : ''}" data-role="${LINEUP_STARTER}">先発</button>
+        <button type="button" class="lineup-btn${role === LINEUP_SUB ? ' is-active' : ''}" data-role="${LINEUP_SUB}">途中</button>
+      </div>`;
+  }).join('');
+
+  return `
+    <div class="lineup-side" data-team="${esc(teamId)}">
+      <div class="lineup-head">
+        <span class="lineup-team">${esc(teamName)}</span>
+        <span class="lineup-count" data-count-team="${esc(teamId)}"></span>
+      </div>
+      <div class="lineup-tools">
+        ${canCopy ? '<button type="button" class="btn btn-secondary btn-sm lineup-copy" data-team="' + esc(teamId) + '">前の試合のスタメンを入れる</button>' : ''}
+        <button type="button" class="btn btn-secondary btn-sm lineup-clear" data-team="${esc(teamId)}">選択をすべて外す</button>
+      </div>
+      ${shown.length ? '<div class="lineup-list">' + rows + '</div>' : '<p class="muted">選手が登録されていません。</p>'}
+    </div>`;
+}
+
+/**
+ * 出場選手の欄のクリック。行のボタン・スタメンの写し・全解除をまとめて受ける。
+ * 欄は組み直すたびに作り直すので、箱（#mt-lineups）で受ける。
+ *
+ * @param {MouseEvent} e
+ */
+function onLineupClick(e) {
+  const btn = e.target.closest('button');
+  if (!btn || !matchOptions) return;
+
+  if (btn.classList.contains('lineup-btn')) {
+    const row = btn.closest('.lineup-row');
+    const st = lineupStateOf(row.dataset.team);
+    const pid = row.dataset.player;
+    // 同じボタンをもう一度押すと外す
+    if (st[pid] === btn.dataset.role) delete st[pid];
+    else st[pid] = btn.dataset.role;
+    paintLineupRow(row, st[pid] || '');
+    updateLineupCounts();
+    return;
+  }
+
+  const teamId = btn.dataset.team;
+  if (!teamId) return;
+  const st = lineupStateOf(teamId);
+  const rows = [...document.querySelectorAll('.lineup-row')].filter((r) => r.dataset.team === teamId);
+
+  if (btn.classList.contains('lineup-copy')) {
+    const t = currentMatchTeams();
+    const last = (teamId === t.home ? matchOptions.home_last_starters : matchOptions.away_last_starters) || [];
+    const shown = rows.map((r) => r.dataset.player);
+    // 先発だけ入れ替える。途中出場は試合ごとに違うので、選んであればそのまま残す
+    Object.keys(st).forEach((pid) => { if (st[pid] === LINEUP_STARTER) delete st[pid]; });
+    last.forEach((pid) => { if (shown.indexOf(pid) !== -1) st[pid] = LINEUP_STARTER; });
+  } else if (btn.classList.contains('lineup-clear')) {
+    Object.keys(st).forEach((pid) => { delete st[pid]; });
+  } else {
+    return;
+  }
+
+  rows.forEach((r) => paintLineupRow(r, st[r.dataset.player] || ''));
+  updateLineupCounts();
+}
+
+/**
+ * 出場選手の1行の見た目を、選んだ区分に合わせる。
+ *
+ * @param {HTMLElement} row
+ * @param {string} role '先発' | '途中出場' | ''
+ */
+function paintLineupRow(row, role) {
+  row.classList.toggle('is-starter', role === LINEUP_STARTER);
+  row.classList.toggle('is-sub', role === LINEUP_SUB);
+  row.querySelectorAll('.lineup-btn').forEach((b) => {
+    b.classList.toggle('is-active', b.dataset.role === role);
+  });
+}
+
+/** 各チームの「先発 n/11　途中出場 m」。11名ちょうどになったら色を変える */
+function updateLineupCounts() {
+  const need = lineupStartersNeeded();
+  document.querySelectorAll('.lineup-count').forEach((el) => {
+    const st = lineupStateOf(el.dataset.countTeam);
+    const roles = Object.keys(st).map((k) => st[k]);
+    const n = roles.filter((r) => r === LINEUP_STARTER).length;
+    const m = roles.filter((r) => r === LINEUP_SUB).length;
+    el.textContent = '先発 ' + n + '/' + need + '　途中出場 ' + m;
+    el.classList.toggle('is-ok', n === need);
+    el.classList.toggle('is-over', n > need);
+  });
+}
+
+/**
+ * 得点者・GK のプルダウンに出す選手。出場選手を選んでいればその中から。
+ *
+ * 選んでいなければ全員を出す（入力を始める前の試合を訂正する場合など）。
+ *
+ * @param {string} teamId
+ * @returns {Object[]}
+ */
+function matchPlayersOf(teamId) {
+  if (!matchOptions) return [];
+  const t = currentMatchTeams();
+  const all = (teamId === t.home ? matchOptions.home_players : matchOptions.away_players) || [];
+  const st = matchLineupState[teamId] || {};
+  const picked = all.filter((p) => st[p.player_id]).map((p) => Object.assign({}, p, { picked: true }));
+  return picked.length ? picked : all;
+}
+
+/**
+ * 先発に入れた GK。起用GK の初期値にする。
+ *
+ * @param {string} teamId
+ * @returns {string} player_id。いなければ空文字
+ */
+function startingGkOf(teamId) {
+  const st = matchLineupState[teamId] || {};
+  const hit = matchPlayersOf(teamId).find((p) => st[p.player_id] === LINEUP_STARTER && p.position === 'GK');
+  return hit ? hit.player_id : '';
+}
+
+/**
+ * 出場選手を選んだあと、起用GK の欄を組み直す。
+ *
+ * 候補を出場選手に絞り直し、まだ選んでいない欄には先発の GK を入れる。
+ * 出場選手から外した選手が選ばれていたら、先発の GK に置き換える。
+ */
+function syncGkRowsToLineup() {
+  const box = document.getElementById('mt-gks');
+  if (!box) return;
+
+  const prev = [...box.querySelectorAll('.gk-row')].map((r) => ({
+    team: r.querySelector('.gk-team').value,
+    player: r.querySelector('.gk-player').value,
+    saves: r.querySelector('.gk-saves').value,
+  }));
+  box.innerHTML = '';
+
+  if (prev.length === 0) {
+    ensureGkRows();
+    return;
+  }
+  prev.forEach((g) => {
+    const inLineup = g.player && matchPlayersOf(g.team).some((p) => p.player_id === g.player);
+    addGkRow(g.team, inLineup ? g.player : startingGkOf(g.team), g.saves);
+  });
+}
+
+/**
+ * 1チームぶんの出場選手を、選手一覧の順で { name, role } にして返す（確認画面用）。
+ *
+ * @param {string} teamId
+ * @returns {Object[]}
+ */
+function lineupOfTeam(teamId) {
+  const st = matchLineupState[teamId] || {};
+  return matchPlayersOf(teamId)
+    .filter((p) => st[p.player_id])
+    .map((p) => ({ name: p.name, role: st[p.player_id] }));
+}
+
+/**
+ * 出場選手を「先発」「途中出場」の2行で返す（確認画面と試合一覧の明細）。
+ *
+ * @param {Object[]} list { name, role } の配列（1チームぶん）
+ * @returns {string} HTML
+ */
+function lineupNamesHtml(list) {
+  const names = (role) => list.filter((l) => l.role === role).map((l) => esc(l.name)).join('、');
+  const starters = names(LINEUP_STARTER);
+  const subs = names(LINEUP_SUB);
+  return '<p class="lineup-names"><span class="lineup-names-label">先発</span>' +
+    (starters || '<span class="muted">—</span>') + '</p>' +
+    '<p class="lineup-names"><span class="lineup-names-label">途中出場</span>' +
+    (subs || '<span class="muted">なし</span>') + '</p>';
+}
+
+/**
+ * 得点時間の表示（45+2'）。分が無ければ空文字。
+ *
+ * @param {number|string|null} minute
+ * @param {number|string|null} added
+ * @returns {string}
+ */
+function goalMinuteLabel(minute, added) {
+  if (minute === null || minute === undefined || String(minute).trim() === '') return '';
+  const a = Number(added) || 0;
+  return Number(minute) + (a > 0 ? '+' + a : '') + "'";
+}
+
+/**
+ * 得点時間の入力チェック。サーバーと同じ決まりで、送る前に気づけるようにする。
+ *
+ * @param {HTMLElement[]} rows .goal-row
+ * @returns {string} 問題なければ空文字
+ */
+function goalTimeError(rows) {
+  const max = (matchOptions && matchOptions.goal_minute_max) || 120;
+  const atList = (matchOptions && matchOptions.goal_added_at) || [45, 90, 105, 120];
+
+  for (const r of rows) {
+    const m = r.querySelector('.goal-minute').value.trim();
+    const a = r.querySelector('.goal-added').value.trim();
+    if (m === '') {
+      if (a !== '' && Number(a) !== 0) return 'アディショナルタイムだけでなく、得点した分も入れてください。';
+      if (correctingLegacy.minute) continue;
+      return '得点時間（分）が入っていない枠があります。';
+    }
+    const mn = Number(m);
+    if (!Number.isInteger(mn) || mn < 1 || mn > max) return '得点時間は1〜' + max + '分で入れてください。';
+    if (a === '' || Number(a) === 0) continue;
+    const an = Number(a);
+    if (!Number.isInteger(an) || an < 0 || an > 30) return 'アディショナルタイムは0〜30分で入れてください。';
+    if (atList.indexOf(mn) === -1) {
+      return 'アディショナルタイムは45分・90分（延長は105分・120分）の後にだけ付けられます。45+2 なら「45」と「2」に分けて入れてください。';
+    }
+  }
+  return '';
+}
+
 /**
  * スコアの数だけ得点者の入力行を生成する。
  *
@@ -4876,11 +5204,13 @@ function renderGoalRows() {
     team: r.dataset.team,
     scorer: r.querySelector('.goal-scorer').value,
     assist: r.querySelector('.goal-assist').value,
+    minute: r.querySelector('.goal-minute').value,
+    added: r.querySelector('.goal-added').value,
   }));
 
   const pick = (team, n) => {
     const same = prev.filter((p) => p.team === team);
-    return same[n] || { scorer: '', assist: '' };
+    return same[n] || { scorer: '', assist: '', minute: '', added: '' };
   };
 
   if (homeScore + awayScore === 0) {
@@ -4894,6 +5224,13 @@ function renderGoalRows() {
       html += `
         <div class="goal-row" data-team="${esc(teamId)}">
           <span class="goal-team">${esc(teamName)}<em>${i + 1}点目</em></span>
+          <div class="goal-pick goal-time">
+            <span class="goal-pick-label">時間</span>
+            <input type="number" class="goal-minute" min="1" max="120" inputmode="numeric" placeholder="分" />
+            <span class="goal-time-plus">+</span>
+            <input type="number" class="goal-added" min="0" max="30" inputmode="numeric" placeholder="AT" />
+            <span class="goal-time-unit">分</span>
+          </div>
           <div class="goal-pick">
             <span class="goal-pick-label">得点者</span>
             <select class="goal-scorer-pos">${positionGroupOptions()}</select>
@@ -4921,9 +5258,11 @@ function renderGoalRows() {
     counter[teamId] = counter[teamId] || 0;
     const p = pick(teamId, counter[teamId]++);
 
-    const players = teamId === t.home ? matchOptions.home_players : matchOptions.away_players;
+    const players = matchPlayersOf(teamId);
     const scorer = row.querySelector('.goal-scorer');
     const assist = row.querySelector('.goal-assist');
+    row.querySelector('.goal-minute').value = p.minute || '';
+    row.querySelector('.goal-added').value = p.added || '';
 
     bindPositionFilter(row.querySelector('.goal-scorer-pos'), scorer, players, true, p.scorer);
     bindPositionFilter(row.querySelector('.goal-assist-pos'), assist, players, false, p.assist);
@@ -5055,11 +5394,10 @@ function addGkRow(teamId, playerId, saves) {
 
   // 区分は GK で始める。特例で GK 登録でない選手が守った場合に備えて
   // 区分を変えれば他のポジションからも選べる（サーバー側も GK 必須にしていない）
+  // 出場選手を選んでいれば、その中から選ぶ
   const fillPlayers = () => {
-    const isHome = teamSel.value === t.home;
-    const players = isHome ? matchOptions.home_players : matchOptions.away_players;
     bindPositionFilter(row.querySelector('.gk-pos'), row.querySelector('.gk-player'),
-      players, false, playerId);
+      matchPlayersOf(teamSel.value), false, playerId);
   };
 
   teamSel.onchange = fillPlayers;
@@ -5080,7 +5418,18 @@ function collectMatchPayload() {
     team_id: r.dataset.team,
     scorer_id: r.querySelector('.goal-scorer').value,
     assist_id: r.querySelector('.goal-assist').value,
+    minute: r.querySelector('.goal-minute').value.trim(),
+    added_time: r.querySelector('.goal-added').value.trim(),
   }));
+
+  // 出場選手。並びは選手一覧の順（GK から）にそろえる
+  const lineups = [];
+  [t.home, t.away].forEach((tid) => {
+    const st = matchLineupState[tid] || {};
+    matchPlayersOf(tid).forEach((p) => {
+      if (st[p.player_id]) lineups.push({ team_id: tid, player_id: p.player_id, role: st[p.player_id] });
+    });
+  });
 
   const shots = {};
   document.querySelectorAll('.shot-input').forEach((i) => {
@@ -5112,6 +5461,7 @@ function collectMatchPayload() {
       away_score: forfeit === 'away_win' ? forfeitScore() : 0,
       forfeit,
       goals: [],
+      lineups: [],
       team_stats: [],
       gk_stats: [],
     };
@@ -5131,6 +5481,7 @@ function collectMatchPayload() {
     home_score: Number(document.getElementById('mt-home-score').value) || 0,
     away_score: Number(document.getElementById('mt-away-score').value) || 0,
     goals,
+    lineups,
     team_stats: Object.keys(shots).map((k) => shots[k]),
     gk_stats: gkStats,
   };
@@ -5171,7 +5522,7 @@ function renderMatchReview() {
         </div>
         <p><span class="badge badge-forfeit">不戦</span> ${esc(label)}</p>
       </div>
-      <p class="muted">得点者・チームスタッツ・GK は記録しません。登録すると承認済みになり、
+      <p class="muted">出場選手・得点者・チームスタッツ・GK は記録しません。登録すると承認済みになり、
         チームスタッツと個人成績には入りません。</p>`;
     return;
   }
@@ -5187,7 +5538,9 @@ function renderMatchReview() {
   const goalRows = p.goals.map((g) => {
     const team = g.team_id === t.home ? t.homeName : t.awayName;
     const assist = nameOf(g.team_id, g.assist_id);
+    const minute = goalMinuteLabel(g.minute, g.added_time);
     return `<tr>
+      <td class="num">${minute ? esc(minute) : '<span class="muted">—</span>'}</td>
       <td>${esc(team)}</td>
       <td>${esc(nameOf(g.team_id, g.scorer_id) || '未選択')}</td>
       <td>${assist ? esc(assist) : '<span class="muted">—</span>'}</td>
@@ -5223,10 +5576,17 @@ function renderMatchReview() {
       ${pk}
     </div>
 
+    <h4 class="sub-head">出場選手</h4>
+    ${p.lineups.length === 0 ? '<p class="muted">入力なし</p>' : `
+    <div class="detail-grid lineup-review">
+      <div><h4>${esc(t.homeName)}</h4>${lineupNamesHtml(lineupOfTeam(t.home))}</div>
+      <div><h4>${esc(t.awayName)}</h4>${lineupNamesHtml(lineupOfTeam(t.away))}</div>
+    </div>`}
+
     <h4 class="sub-head">得点者</h4>
     ${p.goals.length === 0 ? '<p class="muted">スコアレスドローです。</p>' : `
     <div class="table-wrap"><table class="data-table">
-      <thead><tr><th>チーム</th><th>得点者</th><th>アシスト</th></tr></thead>
+      <thead><tr><th class="num">時間</th><th>チーム</th><th>得点者</th><th>アシスト</th></tr></thead>
       <tbody>${goalRows}</tbody>
     </table></div>`}
 
@@ -5255,7 +5615,7 @@ async function onSubmitMatch() {
   const missing = payload.goals.some((g) => !g.scorer_id);
   if (missing) {
     setResult('mt-result', false, '得点者が選ばれていない行があります。');
-    goMatchStep(2);
+    goMatchStep(MATCH_STEP_GOALS);
     return;
   }
 
@@ -5306,10 +5666,13 @@ function resetMatchForm() {
   document.getElementById('mt-goals').innerHTML = '';
   document.getElementById('mt-gks').innerHTML = '';
   document.querySelectorAll('.shot-input').forEach((i) => { i.value = 0; });
+  matchLineupState = {};
+  correctingLegacy = { lineup: false, minute: false };
 
   const sel = document.getElementById('mt-round-select');
   if (sel) sel.value = '';
 
+  renderLineupInputs();
   ensureGkRows();
   renderGoalRows();
   goMatchStep(1);
@@ -5342,6 +5705,7 @@ async function startCorrection(matchId) {
   }
 
   const { match, goals, team_stats, gk_stats } = res.data;
+  const lineups = res.data.lineups || [];
 
   document.getElementById('mt-stage').value = match.stage;
   onMatchStageChange();
@@ -5356,8 +5720,20 @@ async function startCorrection(matchId) {
   document.getElementById('mt-away-pk').value = match.away_pk === null ? '' : match.away_pk;
   document.getElementById('mt-forfeit').value = match.forfeit || '';
 
+  matchLineupState = {};
   await loadMatchOptions();
   applyForfeitToForm();
+
+  // 出場選手を反映。得点者・GK の候補はこの中に絞られるので、得点者より先に入れる
+  lineups.forEach((l) => { lineupStateOf(l.team_id)[l.player_id] = l.role; });
+  correctingLegacy = {
+    lineup: !match.forfeit && lineups.length === 0,
+    minute: goals.some((g) => g.minute === null),
+  };
+  renderLineupInputs();
+  // 前の入力が枠に残らないよう、得点者の枠は空から作り直す
+  document.getElementById('mt-goals').innerHTML = '';
+  renderGoalRows();
 
   // 訂正では節を直せるようにしておく。
   // 対戦表のプルダウンに合う節とは限らない（訂正の理由がそこにある場合もある）
@@ -5389,6 +5765,8 @@ async function startCorrection(matchId) {
 
     scorer.value = g.scorer_id;
     scorer.dispatchEvent(new Event('change'));
+    r.querySelector('.goal-minute').value = g.minute === null ? '' : g.minute;
+    r.querySelector('.goal-added').value = g.added_time ? g.added_time : '';
 
     if (g.assist_id) {
       assist.value = g.assist_id;
@@ -5414,7 +5792,9 @@ async function startCorrection(matchId) {
   document.getElementById('mt-form-title').textContent = '試合結果の訂正';
   document.getElementById('mt-submit').textContent = 'この内容で訂正する';
   document.getElementById('mt-cancel').style.display = 'inline-block';
-  setResult('mt-result', true, '訂正モードです。第1画面から順に見直して、最後に「訂正する」を押してください。');
+  setResult('mt-result', true, '訂正モードです。第1画面から順に見直して、最後に「訂正する」を押してください。' +
+    (correctingLegacy.lineup || correctingLegacy.minute
+      ? '出場選手・得点時間の入力を始める前の試合なので、入れずに訂正することもできます。' : ''));
 
   renderMatchCard();
   goMatchStep(1);
@@ -5528,12 +5908,14 @@ async function toggleMatchDetail(matchId) {
     return;
   }
 
-  const { goals, team_stats, gk_stats } = res.data;
+  const { match, goals, team_stats, gk_stats } = res.data;
+  const lineups = res.data.lineups || [];
 
   const goalList = goals.length
     ? goals
         .map((g) =>
-          '<li>' + esc(g.team_name) + ' — ' + esc(g.scorer_name) +
+          '<li>' + (g.minute_label ? '<span class="goal-min">' + esc(g.minute_label) + '</span> ' : '') +
+          esc(g.team_name) + ' — ' + esc(g.scorer_name) +
           (g.assist_name ? '<span class="muted">（A: ' + esc(g.assist_name) + '）</span>' : '') +
           '</li>')
         .join('')
@@ -5550,12 +5932,23 @@ async function toggleMatchDetail(matchId) {
     .map((g) => '<li>' + esc(g.team_name) + ' — ' + esc(g.gk_name) + ' ' + g.saves + ' セーブ</li>')
     .join('') || '<li class="muted">未入力</li>';
 
+  // 出場選手はホーム → アウェイの順。入力を始める前の試合には無い
+  const lineupTeams = [match.home_team, match.away_team]
+    .filter((tid) => lineups.some((l) => l.team_id === tid));
+  const lineupHtml = lineupTeams.length === 0 ? '' : `
+    <div class="detail-grid">
+      ${lineupTeams.map((tid) => {
+        const list = lineups.filter((l) => l.team_id === tid);
+        return '<div><h4>出場選手（' + esc(list[0].team_name) + '）</h4>' + lineupNamesHtml(list) + '</div>';
+      }).join('')}
+    </div>`;
+
   cell.innerHTML = `
     <div class="detail-grid">
       <div><h4>得点</h4><ul>${goalList}</ul></div>
       <div><h4>シュート</h4><ul>${shotList}</ul></div>
       <div><h4>GK</h4><ul>${gkList}</ul></div>
-    </div>`;
+    </div>${lineupHtml}`;
 }
 
 /**
@@ -5679,6 +6072,12 @@ async function renderTeamStats(seasonId, competition) {
 
   box.innerHTML = `
     <h3 class="sub-head">チームスタッツ</h3>
+    <div class="seg-tabs" id="ts-section">
+      <button class="seg-btn" data-section="stats">スタッツ</button>
+      <button class="seg-btn" data-section="time">得点・失点時間</button>
+    </div>
+    <div id="ts-time-pane"></div>
+    <div id="ts-stats-pane">
     <div class="seg-tabs" id="ts-mode">
       <button class="seg-btn is-active" data-mode="total">合計</button>
       <button class="seg-btn" data-mode="avg">1試合あたり</button>
@@ -5700,7 +6099,12 @@ async function renderTeamStats(seasonId, competition) {
     <div class="form-actions">
       <button type="button" id="ts-share" class="btn btn-secondary btn-sm">画像を保存（X投稿用）</button>
     </div>
-    <div id="ts-table"></div>`;
+    <div id="ts-table"></div>
+    </div>`;
+
+  document.querySelectorAll('#ts-section .seg-btn').forEach((b) => {
+    b.onclick = () => showTeamStatsSection(b.dataset.section);
+  });
 
   document.getElementById('ts-sort').value = String(teamStatsSort.col);
   document.getElementById('ts-dir').value = teamStatsSort.dir;
@@ -5718,6 +6122,205 @@ async function renderTeamStats(seasonId, competition) {
   };
   document.getElementById('ts-share').onclick = onShareTeamStats;
   showTeamStats(teamStatsMode);
+  showTeamStatsSection(teamStatsSection);
+}
+
+/** チームスタッツの表示：スタッツ（stats）か得点・失点時間（time）か */
+let teamStatsSection = 'stats';
+
+/**
+ * チームスタッツの「スタッツ」と「得点・失点時間」を切り替える。
+ *
+ * @param {string} section 'stats' | 'time'
+ */
+function showTeamStatsSection(section) {
+  teamStatsSection = section === 'time' ? 'time' : 'stats';
+  document.querySelectorAll('#ts-section .seg-btn').forEach((b) => {
+    b.classList.toggle('is-active', b.dataset.section === teamStatsSection);
+  });
+  document.getElementById('ts-stats-pane').style.display = teamStatsSection === 'stats' ? '' : 'none';
+  document.getElementById('ts-time-pane').style.display = teamStatsSection === 'time' ? '' : 'none';
+  if (teamStatsSection === 'time') renderGoalTimePane();
+}
+
+/**
+ * 得点・失点時間の表示条件。
+ *   half: all（全時間）/ h1（前半のみ）/ h2（後半のみ）
+ *   kind: for（得点）/ against（失点）
+ *   sort: 並べ替えに使う列の key（空なら区分の合計の列）
+ */
+const goalTimeView = { half: 'all', kind: 'for', sort: '', dir: 'desc' };
+
+/**
+ * 得点・失点時間の列。表示の区分（全時間・前半のみ・後半のみ）で変わる。
+ *
+ * 区分の値はサーバー（getTeamStats の time_buckets）から受け取る。
+ * 延長と時間不明は、該当する得点があるときだけ全時間の表に出す。
+ *
+ * @param {Object} d getTeamStats の data
+ * @returns {Object[]} { key, label, head（表の見出し。無ければ label）, value(r) }
+ */
+function goalTimeColumns(d) {
+  const half = goalTimeView.half;
+  const field = goalTimeView.kind === 'against' ? 'time_against' : 'time_for';
+  const cell = (key) => (r) => ((r[field] || {})[key] || 0);
+
+  const cols = [{ key: 'matches', label: '試合', value: (r) => r.matches }];
+  (d.time_buckets || [])
+    .filter((b) => half === 'all' || b.half === (half === 'h1' ? 1 : 2))
+    .forEach((b) => cols.push({ key: b.key, label: b.label, head: b.short, value: cell(b.key) }));
+
+  if (half !== 'h2') cols.push({ key: 'h1', label: '前半計', value: cell('h1') });
+  if (half !== 'h1') cols.push({ key: 'h2', label: '後半計', value: cell('h2') });
+  if (half === 'all') {
+    if (d.time_extra_count > 0) cols.push({ key: 'extra', label: '延長', value: cell('extra') });
+    if (d.time_unknown_count > 0) cols.push({ key: 'unknown', label: '不明', value: cell('unknown') });
+    cols.push({ key: 'total', label: '合計', value: cell('total') });
+  }
+  return cols;
+}
+
+/** 得点・失点時間の並べ替えに使う列。指定が無い・今の表に無いときは最後の列（合計） */
+function goalTimeSortIndex(cols) {
+  const i = cols.findIndex((c) => c.key === goalTimeView.sort);
+  return i >= 0 ? i : cols.length - 1;
+}
+
+/**
+ * 得点・失点時間の表と切り替えを描く。
+ *
+ * 区分は 0〜15分 / 15〜30分 / 30〜45分 / 前半AT / 後半開始〜60分 / 60〜75分 / 75〜90分 / 後半AT。
+ * 得点と失点を1つの表に並べると列が16を超えてスマホで読めないので、切り替えにする。
+ */
+function renderGoalTimePane() {
+  const d = teamStatsData;
+  const pane = document.getElementById('ts-time-pane');
+  if (!d || !pane) return;
+
+  const seg = (id, items, current) =>
+    '<div class="seg-tabs" id="' + id + '">' +
+    items.map(([v, label]) => '<button class="seg-btn' + (v === current ? ' is-active' : '') +
+      '" data-v="' + v + '">' + esc(label) + '</button>').join('') + '</div>';
+
+  const cols = goalTimeColumns(d);
+  const sortIdx = goalTimeSortIndex(cols);
+
+  pane.innerHTML = `
+    ${seg('tt-kind', [['for', '得点'], ['against', '失点']], goalTimeView.kind)}
+    ${seg('tt-half', [['all', '全時間'], ['h1', '前半のみ'], ['h2', '後半のみ']], goalTimeView.half)}
+    <div class="filter-row">
+      <label>
+        並べ替え
+        <select id="tt-sort">${cols.map((c, i) =>
+          '<option value="' + esc(c.key) + '"' + (i === sortIdx ? ' selected' : '') + '>' + esc(c.label) + '</option>').join('')}</select>
+      </label>
+      <label>
+        順番
+        <select id="tt-dir">
+          <option value="desc"${goalTimeView.dir === 'desc' ? ' selected' : ''}>多い順（降順）</option>
+          <option value="asc"${goalTimeView.dir === 'asc' ? ' selected' : ''}>少ない順（昇順）</option>
+        </select>
+      </label>
+    </div>
+    <div class="form-actions">
+      <button type="button" id="tt-share" class="btn btn-secondary btn-sm">画像を保存（X投稿用）</button>
+    </div>
+    <div class="table-wrap table-scroll">
+      <table class="data-table">
+        <thead>${goalTimeHead(cols, sortIdx)}</thead>
+        <tbody>${sortedGoalTimeRows(cols, sortIdx).map((r) =>
+          '<tr><td>' + esc(r.team_name) + '</td>' +
+          cols.map((c, i) => '<td class="num' + (i === sortIdx ? ' is-sorted' : '') +
+            (c.key === 'h1' || c.key === 'h2' || c.key === 'total' ? ' tt-sum' : '') + '">' +
+            esc(c.value(r)) + '</td>').join('') + '</tr>').join('')}</tbody>
+      </table>
+    </div>
+    <p class="muted note-sm">
+      ${goalTimeView.kind === 'against' ? '失点は、その試合の相手チームの得点（オウンゴールを含む）です。' : 'オウンゴールは得点したチームに数えます。'}
+      15分ちょうどの得点は「0〜15分」、16分からが「15〜30分」です。
+      前半AT・後半AT は 45+1・90+2 のようにアディショナルタイムに入ってからの得点で、46分は「後半開始〜60分」に入ります。
+      ${d.time_extra_count > 0 ? '延長は91分以降（延長戦）の得点です。' : ''}
+      ${d.time_unknown_count > 0 ? '「不明」は得点時間が入力されていない得点（得点時間の入力を始める前の試合）です。前半のみ・後半のみには入りません。' : ''}
+    </p>`;
+
+  pane.querySelectorAll('#tt-kind .seg-btn').forEach((b) => {
+    b.onclick = () => { goalTimeView.kind = b.dataset.v; renderGoalTimePane(); };
+  });
+  pane.querySelectorAll('#tt-half .seg-btn').forEach((b) => {
+    b.onclick = () => { goalTimeView.half = b.dataset.v; renderGoalTimePane(); };
+  });
+  document.getElementById('tt-sort').onchange = (e) => { goalTimeView.sort = e.target.value; renderGoalTimePane(); };
+  document.getElementById('tt-dir').onchange = (e) => { goalTimeView.dir = e.target.value; renderGoalTimePane(); };
+  document.getElementById('tt-share').onclick = onShareGoalTime;
+}
+
+/**
+ * 得点・失点時間の表の見出し。前半・後半のまとまりを上の段に出す。
+ *
+ * @param {Object[]} cols
+ * @param {number} sortIdx
+ * @returns {string} HTML（tr 2行）
+ */
+function goalTimeHead(cols, sortIdx) {
+  const halfOf = (key) => {
+    const b = ((teamStatsData && teamStatsData.time_buckets) || []).find((x) => x.key === key);
+    return b ? b.half : 0;
+  };
+  // 区分の列だけを前半・後半でまとめる。試合・計の列は上の段を空ける
+  const groups = [];
+  cols.forEach((c) => {
+    const h = halfOf(c.key);
+    const label = h === 1 ? '前半' : h === 2 ? '後半' : '';
+    const last = groups[groups.length - 1];
+    if (last && last.label === label && label) last.span++;
+    else groups.push({ label, span: 1 });
+  });
+  const top = '<tr><th></th>' + groups.map((g) =>
+    '<th class="tt-group" colspan="' + g.span + '">' + esc(g.label) + '</th>').join('') + '</tr>';
+  const arrow = goalTimeView.dir === 'asc' ? ' ▲' : ' ▼';
+  // 区分の列は上の段に前半・後半が出るので、短い名前（0〜15・AT など）にする
+  const bottom = '<tr><th>チーム</th>' + cols.map((c, i) =>
+    '<th class="num' + (i === sortIdx ? ' is-sorted' : '') + '">' + esc(c.head || c.label) +
+    (i === sortIdx ? arrow : '') + '</th>').join('') + '</tr>';
+  return top + bottom;
+}
+
+/**
+ * 今の並べ替えでチームを並べる。同じ値ならチーム名順。
+ *
+ * @param {Object[]} cols
+ * @param {number} sortIdx
+ * @returns {Object[]}
+ */
+function sortedGoalTimeRows(cols, sortIdx) {
+  const col = cols[sortIdx];
+  const sign = goalTimeView.dir === 'asc' ? 1 : -1;
+  return (teamStatsData ? teamStatsData.teams : []).slice().sort((a, b) => {
+    const va = Number(col.value(a)) || 0;
+    const vb = Number(col.value(b)) || 0;
+    if (va !== vb) return (va - vb) * sign;
+    return String(a.team_name).localeCompare(String(b.team_name), 'ja');
+  });
+}
+
+/** 得点・失点時間を X 投稿用の画像にする（今の表示・並べ替えのまま） */
+function onShareGoalTime() {
+  const d = teamStatsData;
+  if (!d) return;
+  const cols = goalTimeColumns(d);
+  const sortIdx = goalTimeSortIndex(cols);
+  const kind = goalTimeView.kind === 'against' ? '失点' : '得点';
+  const half = { all: '全時間', h1: '前半のみ', h2: '後半のみ' }[goalTimeView.half];
+  const seasonName = selectedText('st-season');
+  const scope = selectedText('st-division') || '全大会';
+  const order = cols[sortIdx].label + (goalTimeView.dir === 'asc' ? 'の少ない順' : 'の多い順');
+  const title = kind + '時間（' + half + '）';
+  showShareImage(
+    drawTeamStatsImage(sortedGoalTimeRows(cols, sortIdx),
+      cols.map((c) => ({ label: c.label, text: (r) => c.value(r) })),
+      sortIdx, title, seasonName + ' ／ ' + scope + ' ／ ' + order),
+    seasonName + '_' + kind + '時間_' + half + '_' + order
+  );
 }
 
 /**
@@ -6028,6 +6631,9 @@ async function renderRankings(seasonId, competition) {
     return;
   }
 
+  // 出場試合数は、出場選手が入っている試合があるときだけ出す（入力を始める前のシーズンは全員0になる）
+  const showApps = d.lineup_match_count > 0;
+
   const table = (title, list, valueKey, unit, extra) => {
     if (!list || list.length === 0) {
       return '<div><h4 class="rank-title">' + esc(title) + '</h4><p class="muted">該当なし</p></div>';
@@ -6041,6 +6647,7 @@ async function renderRankings(seasonId, competition) {
           <td><span class="pos pos-${esc(r.position)}">${esc(r.position)}</span> ${esc(r.name)}</td>
           <td class="muted">${esc(r.team_name)}</td>
           <td class="num"><strong>${esc(r[valueKey])}</strong>${esc(unit)}</td>
+          ${showApps ? '<td class="num muted">出場 ' + esc(r.apps || 0) + '</td>' : ''}
           ${extra ? '<td class="num muted">' + esc(extra(r)) + '</td>' : ''}
         </tr>`)
       .join('');
@@ -6070,8 +6677,12 @@ async function renderRankings(seasonId, competition) {
     </div>
     <p class="muted note-sm">
       承認済み ${d.match_count} 試合を集計。得点ランキングにオウンゴールは含めません。<br>
+      ${showApps ? '「出場」は先発と途中出場を合わせた出場試合数です。' +
+        (d.lineup_match_count < d.match_count
+          ? '出場選手が入力されていない ' + (d.match_count - d.lineup_match_count) + ' 試合は数えていません。'
+          : '') + '<br>' : ''}
       <strong>1試合あたりのセーブ数は所属チームの消化試合数で割った値です。</strong>
-      出場記録を持たないため、控え GK も同じ分母になります。
+      控え GK も同じ分母になります。
       得点とアシストは累計で競うものなので平均は出していません。<br>
       シュートセーブ率は ${d.min_matches_for_save_rate} 試合以上出場した GK のみを対象とし、
       分母は出場試合における相手チームの枠内シュート数です。
@@ -6081,10 +6692,11 @@ async function renderRankings(seasonId, competition) {
   document.getElementById('rk-share').onclick = () => {
     const seasonName = selectedText('st-season');
     const scope = competition || '全大会';
+    const apps = showApps ? { extraLabel: '出場', extra: (r) => String(r.apps || 0) } : {};
     const specs = [
-      { list: d.goals, title: '得点', valueKey: 'goals', unit: '' },
-      { list: d.assists, title: 'アシスト', valueKey: 'assists', unit: '' },
-      { list: d.saves, title: 'セーブ数', valueKey: 'saves', unit: '' },
+      Object.assign({ list: d.goals, title: '得点', valueKey: 'goals', unit: '' }, apps),
+      Object.assign({ list: d.assists, title: 'アシスト', valueKey: 'assists', unit: '' }, apps),
+      Object.assign({ list: d.saves, title: 'セーブ数', valueKey: 'saves', unit: '' }, apps),
       { list: d.saves_avg, title: 'セーブ数（1試合平均）', valueKey: 'saves_avg', unit: '',
         extraLabel: 'セーブ/試合', extra: (r) => r.saves + '/' + r.team_matches },
       { list: d.save_rate, title: 'シュートセーブ率', valueKey: 'rate', unit: '%',

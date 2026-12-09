@@ -1,5 +1,6 @@
 const { t, eq, ok, report } = require('./harness');
 const { env } = require('./st-fixture');
+const { autoLineups } = require('./lineup-fixture');
 const { env: pfEnv } = require('./pf-fixture');
 
 // 読み取りキャッシュは1リクエストのあいだだけ効く。
@@ -76,7 +77,7 @@ t('adjustBudget が返す残高も最新', () => {
 });
 
 t('試合を承認すると集計にすぐ出る', () => {
-  const e = env();
+  const e = autoLineups(env());
   const mid = e.submitMatchResult('A', {
     season_id: 's2', stage: 'league', round: '1',
     home_team: 't_A', away_team: 't_B', home_score: 1, away_score: 0,
@@ -93,7 +94,7 @@ t('試合を承認すると集計にすぐ出る', () => {
 });
 
 t('訂正した内容がすぐ読める', () => {
-  const e = env();
+  const e = autoLineups(env());
   const base = {
     season_id: 's2', stage: 'league', round: '1',
     home_team: 't_A', away_team: 't_B', home_score: 1, away_score: 0,

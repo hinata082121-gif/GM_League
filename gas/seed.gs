@@ -405,7 +405,7 @@ var RESET_CONFIRMED = false;
  */
 var RESET_SHEETS = [
   "Seasons", "Teams", "Rosters", "EntryLists", "Transfers", "Protections",
-  "BudgetTx", "Matches", "MatchGoals", "MatchTeamStats", "MatchGKStats",
+  "BudgetTx", "Matches", "MatchGoals", "MatchLineups", "MatchTeamStats", "MatchGKStats",
   "SeasonTeams", "SuperCup", "Signups",
 ];
 
@@ -500,6 +500,8 @@ function resetAllTournamentData() {
  * @returns {number} 削除した行数
  */
 function _clearSheetRows(sheetName) {
+  // 後から足したシート（MatchLineups など）は setupAll の前だと無い
+  if (!getSpreadsheet().getSheetByName(sheetName)) return 0;
   var sheet = getSheet(sheetName);
   var last = sheet.getLastRow();
   if (last < 2) return 0;

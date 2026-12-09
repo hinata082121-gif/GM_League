@@ -1,5 +1,6 @@
 const { t, eq, ok, report } = require('./harness');
 const { env, seedLeague, seedCup } = require('./sp-fixture');
+const { autoLineups } = require('./lineup-fixture');
 
 // GMリーグ杯（2レグ制トーナメント）と GMスーパーカップ（1試合）。
 //
@@ -12,7 +13,7 @@ const { env, seedLeague, seedCup } = require('./sp-fixture');
  * 6チームなので8枠・シード2。決勝だけ1試合、それ以外は2レグ。
  */
 function cup(over) {
-  const e = env(over);
+  const e = autoLineups(env(over));
   ['E', 'F'].forEach((k) => {
     e.__tokens[k] = k.toLowerCase() + '@example.com';
     e.__addRow('Users', { user_id: 'u_' + k, email: k.toLowerCase() + '@example.com', display_name: 'GM' + k, role: 'team', team_id: 't_' + k });

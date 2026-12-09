@@ -658,9 +658,9 @@ function getRankings(token, payload) {
 
   // チーム別の消化試合数。GK の1試合あたりセーブ数の分母に使う。
   //
-  // 出場記録を持たないので「その選手が何試合出たか」は分からない。
-  // 代わりに所属チームの試合数で割る。控えGKも同じ分母になるが、
+  // 所属チームの試合数で割る。控えGKも同じ分母になるが、
   // 消化数の違うチーム同士を並べられるようにするのが狙い。
+  // 出場選手（MatchLineups）は機能を足す前の試合に無いので、分母には使っていない。
   var teamMatches = {};
   matches.forEach(function (m) {
     var h = _str(m.home_team), a = _str(m.away_team);
@@ -671,6 +671,19 @@ function getRankings(token, payload) {
   var goalRank = decorate(scorers, "goals");
   var assistRank = decorate(assists, "assists");
   var saveRank = decorate(gkSaves, "saves");
+
+  // 出場試合数。MatchLineups に入っている試合だけを数える。
+  // 出場選手の入力を足す前の試合は数えられないので、lineup_match_count を添えて画面で断る
+  var app = _appearances(approvedIds);
+  var withApps = function (list) {
+    list.forEach(function (r) {
+      r.apps = app.apps[r.player_id] || 0;
+      r.starts = app.starts[r.player_id] || 0;
+    });
+  };
+  withApps(goalRank);
+  withApps(assistRank);
+  withApps(saveRank);
 
   // 平均を出すのは GK のセーブ数だけ。
   // 得点とアシストは累計で競うものなので平均は添えない
@@ -709,6 +722,8 @@ function getRankings(token, payload) {
       faced:     faced,
       matches:   played,
       rate:      Math.round((gkSaves[pid].saves / faced) * 1000) / 10,
+      apps:      app.apps[pid] || 0,
+      starts:    app.starts[pid] || 0,
     });
   });
 
@@ -727,6 +742,7 @@ function getRankings(token, payload) {
         player_id: r.player_id, name: r.name, position: r.position,
         team_id: r.team_id, team_name: r.team_name,
         saves: r.saves, team_matches: r.team_matches, saves_avg: r.saves_avg,
+        apps: r.apps, starts: r.starts,
       };
     });
 
@@ -742,6 +758,7 @@ function getRankings(token, payload) {
       season_id:   seasonId,
       competition: competition || "",
       match_count: matches.length,
+      lineup_match_count: app.match_count,
       min_matches_for_save_rate: minMatches,
       goals:       goalRank,
       assists:     assistRank,
@@ -804,6 +821,8 @@ function getTeamStats(token, payload) {
         shots: 0, shots_on_target: 0,
         passes: 0, passes_success: 0, crosses: 0,
         goals_for: 0, goals_against: 0,
+        time_for: _emptyTimeCounts(),
+        time_against: _emptyTimeCounts(),
       };
     }
     return acc[teamId];
@@ -822,6 +841,28 @@ function getTeamStats(token, payload) {
     h.matches++; a.matches++;
     h.goals_for += hs; h.goals_against += as;
     a.goals_for += as; a.goals_against += hs;
+  });
+
+  // 得点・失点時間。得点の時間は MatchGoals にしか無いので、Matches のスコアとは別に数える。
+  // 失点は同じ試合の相手チームの得点（オウンゴールは得点した側に付いている）
+  var opponentOf = {};
+  matches.forEach(function (m) {
+    var mid = _str(m.match_id);
+    opponentOf[mid] = {};
+    opponentOf[mid][_str(m.home_team)] = _str(m.away_team);
+    opponentOf[mid][_str(m.away_team)] = _str(m.home_team);
+  });
+  var timeTotals = { extra: 0, unknown: 0 };
+  getSheetData("MatchGoals").forEach(function (g) {
+    var mid = _str(g.match_id);
+    if (!approvedIds[mid]) return;
+    var tid = _str(g.team_id);
+    var opp = opponentOf[mid][tid];
+    var key = _goalTimeBucket(g.minute, g.added_time);
+    if (key === GOAL_TIME_EXTRA) timeTotals.extra++;
+    if (key === GOAL_TIME_UNKNOWN) timeTotals.unknown++;
+    if (acc[tid]) acc[tid].time_for[key]++;
+    if (opp && acc[opp]) acc[opp].time_against[key]++;
   });
 
   getSheetData("MatchTeamStats").forEach(function (s) {
@@ -872,6 +913,9 @@ function getTeamStats(token, payload) {
       // 割合は合計を出しても意味を持たない
       pass_rate:     pct(e.passes_success, e.passes),
       shot_accuracy: pct(e.shots_on_target, e.shots),
+
+      time_for:     _withHalfTotals(e.time_for),
+      time_against: _withHalfTotals(e.time_against),
     };
   });
 
@@ -887,8 +931,80 @@ function getTeamStats(token, payload) {
       competition: competition || "",
       match_count: matches.length,
       teams:       rows,
+      time_buckets: GOAL_TIME_BUCKETS.map(function (b) {
+        return { key: b.key, label: b.label, short: b.short, half: b.half };
+      }),
+      time_extra_count:   timeTotals.extra,
+      time_unknown_count: timeTotals.unknown,
     },
   };
+}
+
+/**
+ * 得点・失点時間の入れ物。区分ごとに0。
+ *
+ * @returns {Object}
+ */
+function _emptyTimeCounts() {
+  var o = {};
+  GOAL_TIME_BUCKETS.forEach(function (b) { o[b.key] = 0; });
+  o[GOAL_TIME_EXTRA] = 0;
+  o[GOAL_TIME_UNKNOWN] = 0;
+  return o;
+}
+
+/**
+ * 前半計（h1）・後半計（h2）・合計（total）を足して返す。
+ * 合計には延長と時間不明も入れる。Matches のスコアの合計と一致させるため。
+ *
+ * @param {Object} counts _emptyTimeCounts の形
+ * @returns {Object}
+ */
+function _withHalfTotals(counts) {
+  var o = {};
+  var h1 = 0, h2 = 0;
+  GOAL_TIME_BUCKETS.forEach(function (b) {
+    o[b.key] = counts[b.key];
+    if (b.half === 1) h1 += counts[b.key];
+    else h2 += counts[b.key];
+  });
+  o[GOAL_TIME_EXTRA] = counts[GOAL_TIME_EXTRA];
+  o[GOAL_TIME_UNKNOWN] = counts[GOAL_TIME_UNKNOWN];
+  o.h1 = h1;
+  o.h2 = h2;
+  o.total = h1 + h2 + counts[GOAL_TIME_EXTRA] + counts[GOAL_TIME_UNKNOWN];
+  return o;
+}
+
+/**
+ * 出場試合数と先発数。player_id → 回数
+ *
+ * 同じ試合に同じ選手が2行あっても1試合と数える。
+ *
+ * @param {Object} matchIds 数える試合（match_id → true）
+ * @returns {{ apps: Object, starts: Object, match_count: number }}
+ */
+function _appearances(matchIds) {
+  var apps = {};
+  var starts = {};
+  var seen = {};
+  var withLineup = {};
+
+  _lineupRows().forEach(function (l) {
+    var mid = _str(l.match_id);
+    if (!matchIds[mid]) return;
+    var pid = _str(l.player_id);
+    if (!pid) return;
+    withLineup[mid] = true;
+
+    var k = mid + "|" + pid;
+    if (seen[k]) return;
+    seen[k] = true;
+    apps[pid] = (apps[pid] || 0) + 1;
+    if (_str(l.role) === LINEUP_STARTER) starts[pid] = (starts[pid] || 0) + 1;
+  });
+
+  return { apps: apps, starts: starts, match_count: Object.keys(withLineup).length };
 }
 
 /**

@@ -1,5 +1,9 @@
 const { t, eq, ok, report } = require('./harness');
-const { env } = require('./st-fixture');
+const { env: stEnv } = require('./st-fixture');
+const { autoLineups } = require('./lineup-fixture');
+
+// 出場選手と得点時間は自動で足す（このファイルが確かめるのはチームスタッツ）
+const env = (o) => autoLineups(stEnv(o));
 
 /** 申請に使う既定の payload。上書きしたい項目だけ渡す */
 function payload(over) {

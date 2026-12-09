@@ -1,5 +1,6 @@
 const { t, eq, ok, report } = require('./harness');
 const st = require('./st-fixture');
+const { autoLineups } = require('./lineup-fixture');
 
 // 不戦勝・不戦敗・両者不戦敗。
 //   - 不戦勝は 3-0 扱い（得失点・総得点に入る）
@@ -21,7 +22,7 @@ const forfeit = (e, who, kind, extra) =>
 const row = (e, name) => e.getStandings('ORG', { season_id: 's2' }).data.table.find((r) => r.team_name === name);
 
 t('ホームの不戦勝は 3-0 で承認済みになり、得点者・スタッツ・GK は残らない', () => {
-  const e = st.env();
+  const e = autoLineups(st.env());
   const r = forfeit(e, 'ORG', 'home_win');
   eq(r.ok, true, r.error);
   eq(r.data.status, '承認');
@@ -33,7 +34,7 @@ t('ホームの不戦勝は 3-0 で承認済みになり、得点者・スタッ
 });
 
 t('不戦勝は順位表で勝ち・勝点3・得失点+3', () => {
-  const e = st.env();
+  const e = autoLineups(st.env());
   forfeit(e, 'ORG', 'away_win');
   const a = row(e, 'ガンバ大阪');
   const b = row(e, '柏レイソル');
@@ -42,7 +43,7 @@ t('不戦勝は順位表で勝ち・勝点3・得失点+3', () => {
 });
 
 t('不戦勝のスコアは Config の forfeit_score で変えられる', () => {
-  const e = st.env();
+  const e = autoLineups(st.env());
   e.__addRow('Config', { key: 'forfeit_score', value: 2, note: '' });
   e.clearConfigCache();
   const r = forfeit(e, 'ORG', 'home_win');
@@ -51,7 +52,7 @@ t('不戦勝のスコアは Config の forfeit_score で変えられる', () => 
 });
 
 t('両者不戦敗は両チームとも負け・勝点0で、引き分けにならない', () => {
-  const e = st.env();
+  const e = autoLineups(st.env());
   forfeit(e, 'ORG', 'both_loss');
   [row(e, 'ガンバ大阪'), row(e, '柏レイソル')].forEach((r) => {
     eq([r.played, r.won, r.drawn, r.lost, r.points, r.gf, r.ga], [1, 0, 0, 1, 0, 0, 0]);
@@ -59,26 +60,26 @@ t('両者不戦敗は両チームとも負け・勝点0で、引き分けにな�
 });
 
 t('参加者は不戦を登録できない', () => {
-  const e = st.env();
+  const e = autoLineups(st.env());
   const r = forfeit(e, 'A', 'home_win');
   eq(r.ok, false);
   ok(/主催者/.test(r.error), r.error);
 });
 
 t('スーパーカップは不戦で登録できない', () => {
-  const e = st.env();
+  const e = autoLineups(st.env());
   const r = forfeit(e, 'ORG', 'home_win', { stage: 'supercup' });
   eq(r.ok, false);
 });
 
 t('不戦の種類が不正なら断る', () => {
-  const e = st.env();
+  const e = autoLineups(st.env());
   const r = forfeit(e, 'ORG', 'draw');
   eq(r.ok, false);
 });
 
 t('Matches に forfeit 列が無ければ、setupAll を促して止まる', () => {
-  const e = st.env();
+  const e = autoLineups(st.env());
   const head = e.__rows('Matches')[0];
   head.splice(head.indexOf('forfeit'), 1);
   e.__dropCache('Matches');
@@ -88,7 +89,7 @@ t('Matches に forfeit 列が無ければ、setupAll を促して止まる', () 
 });
 
 t('不戦の試合はチームスタッツの試合数・得点に入らない', () => {
-  const e = st.env();
+  const e = autoLineups(st.env());
   st.match(e, {
     id: 'm1', home: 't_A', away: 't_B', hs: 1, as: 0,
     goals: [{ team: 't_A', scorer: 'pA_fw' }],
@@ -101,7 +102,7 @@ t('不戦の試合はチームスタッツの試合数・得点に入らない',
 });
 
 t('不戦の試合は GK の1試合あたりセーブ数の分母に入らない', () => {
-  const e = st.env();
+  const e = autoLineups(st.env());
   st.match(e, { id: 'm1', home: 't_A', away: 't_B', hs: 0, as: 0, gk: [{ team: 't_B', player: 'pB_gk', saves: 4 }] });
   forfeit(e, 'ORG', 'home_win', { round: '第2節' });
   const s = e.getRankings('ORG', { season_id: 's2' }).data.saves_avg.find((x) => x.player_id === 'pB_gk');
@@ -109,7 +110,7 @@ t('不戦の試合は GK の1試合あたりセーブ数の分母に入らない
 });
 
 t('不戦に訂正すると得点者・スタッツが消えて承認済みになる', () => {
-  const e = st.env();
+  const e = autoLineups(st.env());
   const sub = e.submitMatchResult('A', {
     season_id: 's2', stage: 'league', round: '第1節', home_team: 't_A', away_team: 't_B',
     home_score: 1, away_score: 0, goals: [{ team_id: 't_A', scorer_id: 'pA_fw', assist_id: '' }],

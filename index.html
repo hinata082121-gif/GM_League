@@ -500,9 +500,10 @@
 
           <ol class="wizard-steps" id="mt-steps">
             <li data-step="1"><span class="wizard-no">1</span>対戦とスコア</li>
-            <li data-step="2"><span class="wizard-no">2</span>得点者とGK</li>
-            <li data-step="3"><span class="wizard-no">3</span>チームスタッツ</li>
-            <li data-step="4"><span class="wizard-no">4</span>確認</li>
+            <li data-step="2"><span class="wizard-no">2</span>出場選手</li>
+            <li data-step="3"><span class="wizard-no">3</span>得点者とGK</li>
+            <li data-step="4"><span class="wizard-no">4</span>チームスタッツ</li>
+            <li data-step="5"><span class="wizard-no">5</span>確認</li>
           </ol>
 
           <!-- ── 第1画面: 対戦カードの確認とスコア ── -->
@@ -589,12 +590,22 @@
             </div>
           </div>
 
-          <!-- ── 第2画面: 得点者・アシストと起用GK ── -->
+          <!-- ── 第2画面: 出場選手（先発・途中出場） ── -->
           <div class="wizard-pane" data-step="2" style="display:none;">
+            <h3 class="sub-head">出場選手</h3>
+            <p class="muted note-sm">
+              両チームとも、先発と途中出場した選手を選んでください。先発は11名です。
+              「前の試合のスタメンを入れる」で、直近に報告した試合の先発をまとめて入れられます。
+            </p>
+            <div id="mt-lineups"></div>
+          </div>
+
+          <!-- ── 第3画面: 得点者・アシスト・得点時間と起用GK ── -->
+          <div class="wizard-pane" data-step="3" style="display:none;">
             <h3 class="sub-head">得点者とアシスト</h3>
             <p class="muted note-sm">
-              第1画面で入力したスコアの数だけ枠が出ます。
-              ポジションを選ぶと、その区分の選手だけが並びます。
+              第1画面で入力したスコアの数だけ枠が出ます。選べるのは第2画面で選んだ出場選手です。
+              得点時間は分を入れます。45+2 のようなアディショナルタイムの得点は「45」と「2」に分けて入れてください。
             </p>
             <div id="mt-goals"></div>
 
@@ -603,15 +614,15 @@
             <button type="button" id="mt-add-gk" class="btn btn-secondary btn-sm">GK を追加</button>
           </div>
 
-          <!-- ── 第3画面: チームスタッツ ── -->
-          <div class="wizard-pane" data-step="3" style="display:none;">
+          <!-- ── 第4画面: チームスタッツ ── -->
+          <div class="wizard-pane" data-step="4" style="display:none;">
             <h3 class="sub-head">チームスタッツ</h3>
             <p class="muted note-sm">eFootball のリザルト画面を上から順に写せる並びです。</p>
             <div id="mt-shots"></div>
           </div>
 
-          <!-- ── 第4画面: 確認 ── -->
-          <div class="wizard-pane" data-step="4" style="display:none;">
+          <!-- ── 第5画面: 確認 ── -->
+          <div class="wizard-pane" data-step="5" style="display:none;">
             <h3 class="sub-head">この内容で申請します</h3>
             <div id="mt-review"></div>
           </div>

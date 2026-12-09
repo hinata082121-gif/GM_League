@@ -22,6 +22,11 @@
  *   - 得点者の件数はスコアと一致必須
  *   - オウンゴールは scorer_id = OWN_GOAL_ID（ランキングでは除外）
  *   - correctMatch は承認済みも含め全項目を差し替える
+ *   - 出場選手（MatchLineups）は両チームとも先発 lineup_starters 名（既定11）。
+ *     得点者・アシスト・起用GK は出場選手の中から選ぶ
+ *   - 得点時間は MatchGoals.minute / added_time（45+2 なら 45 と 2）
+ *   - 申請（submitMatchResult）では出場選手と得点時間を必須にする。
+ *     訂正（correctMatch）は入力が無くても通す。機能を足す前の試合を直せるようにするため
  */
 
 // =============================================================================
@@ -61,6 +66,140 @@ var FORFEIT_HOME_WIN = "home_win";
 var FORFEIT_AWAY_WIN = "away_win";
 var FORFEIT_BOTH = "both_loss";
 var FORFEIT_KINDS = [FORFEIT_HOME_WIN, FORFEIT_AWAY_WIN, FORFEIT_BOTH];
+
+/** MatchLineups.role */
+var LINEUP_STARTER = "先発";
+var LINEUP_SUB = "途中出場";
+var LINEUP_ROLES = [LINEUP_STARTER, LINEUP_SUB];
+
+/** 得点時間の上限（延長後半の終わり）。アディショナルタイムは別の列 */
+var GOAL_MINUTE_MAX = 120;
+var GOAL_ADDED_MAX = 30;
+
+/** アディショナルタイムを付けられる分。前後半と延長の前後半の終わり */
+var GOAL_ADDED_AT = [45, 90, 105, 120];
+
+/**
+ * 得点・失点時間の区分。チームスタッツの「得点・失点時間」で使う。
+ *
+ * 15分ちょうどの得点は 0〜15分 に入れる（16分からが 15〜30分）。
+ * 45+2 のようにアディショナルタイムが付いたものだけが前半AT・後半AT。
+ * 46分は後半の1分目なので「後半開始〜60分」に入る。
+ */
+var GOAL_TIME_BUCKETS = [
+  { key: "t0_15",  label: "0〜15分",        short: "0〜15",    half: 1, max: 15 },
+  { key: "t15_30", label: "15〜30分",       short: "15〜30",   half: 1, max: 30 },
+  { key: "t30_45", label: "30〜45分",       short: "30〜45",   half: 1, max: 45 },
+  { key: "t45_at", label: "前半AT",         short: "AT",       half: 1, at: 45 },
+  { key: "t45_60", label: "後半開始〜60分", short: "開始〜60", half: 2, max: 60 },
+  { key: "t60_75", label: "60〜75分",       short: "60〜75",   half: 2, max: 75 },
+  { key: "t75_90", label: "75〜90分",       short: "75〜90",   half: 2, max: 90 },
+  { key: "t90_at", label: "後半AT",         short: "AT",       half: 2, at: 90 },
+];
+
+/** 延長戦（91分以降）と、時間が入っていない得点（機能を足す前の試合） */
+var GOAL_TIME_EXTRA = "extra";
+var GOAL_TIME_UNKNOWN = "unknown";
+
+/**
+ * 得点時間を区分のキーにする。
+ *
+ * @param {*} minute
+ * @param {*} added アディショナルタイム（無ければ空か0）
+ * @returns {string} GOAL_TIME_BUCKETS の key / GOAL_TIME_EXTRA / GOAL_TIME_UNKNOWN
+ */
+function _goalTimeBucket(minute, added) {
+  if (_str(minute) === "") return GOAL_TIME_UNKNOWN;
+  var m = _num(minute);
+  var a = _num(added);
+  if (m <= 0) return GOAL_TIME_UNKNOWN;
+
+  if (a > 0) {
+    for (var i = 0; i < GOAL_TIME_BUCKETS.length; i++) {
+      if (GOAL_TIME_BUCKETS[i].at === m) return GOAL_TIME_BUCKETS[i].key;
+    }
+    return GOAL_TIME_EXTRA;
+  }
+
+  for (var j = 0; j < GOAL_TIME_BUCKETS.length; j++) {
+    var b = GOAL_TIME_BUCKETS[j];
+    if (b.max !== undefined && m <= b.max) return b.key;
+  }
+  return GOAL_TIME_EXTRA;
+}
+
+/**
+ * 得点時間の表示（45+2'）。時間が無ければ空文字。
+ *
+ * @param {*} minute
+ * @param {*} added
+ * @returns {string}
+ */
+function _goalMinuteLabel(minute, added) {
+  if (_str(minute) === "") return "";
+  var a = _num(added);
+  return _num(minute) + (a > 0 ? "+" + a : "") + "'";
+}
+
+/**
+ * 並べ替え用の得点時間。時間の無いものは最後に回す。
+ *
+ * @param {Object} g { minute, added_time }
+ * @returns {number}
+ */
+function _goalSortKey(g) {
+  if (_str(g.minute) === "") return 99999;
+  return _num(g.minute) * 100 + _num(g.added_time);
+}
+
+/**
+ * シートのヘッダー。シートが無ければ null。
+ * getSheet はキャッシュを捨てるので、確かめるだけのここでは使わない。
+ *
+ * @param {string} name
+ * @returns {string[]|null}
+ */
+function _sheetHeadersOrNull(name) {
+  var sheet = getSpreadsheet().getSheetByName(name);
+  if (!sheet) return null;
+  var lastCol = sheet.getLastColumn();
+  if (lastCol === 0) return [];
+  return sheet.getRange(1, 1, 1, lastCol).getValues()[0].map(function (h) { return String(h).trim(); });
+}
+
+/**
+ * MatchLineups の行。シートがまだ無ければ空配列。
+ * setupAll を実行する前でも、試合一覧や順位表が止まらないようにする。
+ *
+ * @returns {Object[]}
+ */
+function _lineupRows() {
+  if (!getSpreadsheet().getSheetByName("MatchLineups")) return [];
+  return getSheetData("MatchLineups");
+}
+
+/**
+ * 出場選手と得点時間を書く先が揃っているか。無ければエラー文。
+ * 列が無いまま書くと、値だけ黙って捨てられる。
+ *
+ * @param {Object} p 正規化済みの申請内容
+ * @returns {string}
+ */
+function _matchDetailSheetError(p) {
+  var fix = "GAS エディタで setupAll を実行してから申請してください。";
+  if (p.lineups.length > 0) {
+    var lh = _sheetHeadersOrNull("MatchLineups");
+    if (!lh || lh.indexOf("role") === -1) return "MatchLineups シートがありません。" + fix;
+  }
+  var timed = p.goals.some(function (g) { return g.minute !== ""; });
+  if (timed) {
+    var gh = _sheetHeadersOrNull("MatchGoals") || [];
+    if (gh.indexOf("minute") === -1 || gh.indexOf("added_time") === -1) {
+      return "MatchGoals シートに得点時間の列（minute / added_time）がありません。" + fix;
+    }
+  }
+  return "";
+}
 
 /**
  * 試合の不戦の種類。通常の試合なら空文字。
@@ -170,6 +309,11 @@ function getMatchOptions(token, payload) {
     away_players:  [],
     own_goal_id:   OWN_GOAL_ID,
     forfeit_score: getConfigNumOr("forfeit_score", 3),
+    lineup_starters: getConfigNumOr("lineup_starters", 11),
+    goal_minute_max: GOAL_MINUTE_MAX,
+    goal_added_at:   GOAL_ADDED_AT,
+    home_last_starters: [],
+    away_last_starters: [],
   };
 
   var homeTeam = _str(payload.home_team);
@@ -178,7 +322,49 @@ function getMatchOptions(token, payload) {
   if (homeTeam) data.home_players = _seasonPlayersOf(seasonId, homeTeam);
   if (awayTeam) data.away_players = _seasonPlayersOf(seasonId, awayTeam);
 
+  if (homeTeam || awayTeam) {
+    var last = _lastStarters(seasonId);
+    if (homeTeam) data.home_last_starters = last[homeTeam] || [];
+    if (awayTeam) data.away_last_starters = last[awayTeam] || [];
+  }
+
   return { ok: true, data: data };
+}
+
+/**
+ * チームごとの、直近に報告した試合の先発。team_id → [player_id]
+ *
+ * 試合入力の「前の試合のスタメン」に使う。先発は試合ごとに大きくは変わらないので、
+ * 11人を毎回選び直す手間を省く。差戻の試合は使わない。
+ * Matches は報告順に並ぶので、後ろの行ほど新しい。
+ *
+ * @param {string} seasonId
+ * @returns {Object}
+ */
+function _lastStarters(seasonId) {
+  var order = {};
+  getSheetData("Matches").forEach(function (m, i) {
+    if (_str(m.season_id) !== seasonId) return;
+    if (_str(m.status) === MATCH_REJECTED) return;
+    order[_str(m.match_id)] = i;
+  });
+
+  var byTeam = {};
+  _lineupRows().forEach(function (l) {
+    var mid = _str(l.match_id);
+    if (order[mid] === undefined) return;
+    if (_str(l.role) !== LINEUP_STARTER) return;
+    var tid = _str(l.team_id);
+    var cur = byTeam[tid];
+    if (!cur || order[mid] > cur.idx) {
+      cur = byTeam[tid] = { idx: order[mid], mid: mid, pids: [] };
+    }
+    if (cur.mid === mid) cur.pids.push(_str(l.player_id));
+  });
+
+  var out = {};
+  Object.keys(byTeam).forEach(function (tid) { out[tid] = byTeam[tid].pids; });
+  return out;
 }
 
 /**
@@ -220,6 +406,7 @@ function _seasonPlayersOf(seasonId, teamId) {
       player_id: pid,
       name:      _str(info.name),
       position:  _str(info.position),
+      detail_position: _str(info.detail_position),
       current:   active,
     };
     seen[pid] = item;
@@ -337,6 +524,8 @@ function getMatchDetail(token, payload) {
     if (_str(g.match_id) !== matchId) return;
     var sid = _str(g.scorer_id);
     var aid = _str(g.assist_id);
+    var minute = _str(g.minute) === "" ? null : _num(g.minute);
+    var added = _num(g.added_time);
     goals.push({
       team_id:     _str(g.team_id),
       team_name:   teamNames[_str(g.team_id)] || _str(g.team_id),
@@ -345,6 +534,36 @@ function getMatchDetail(token, payload) {
       is_own_goal: sid === OWN_GOAL_ID,
       assist_id:   aid,
       assist_name: aid ? nameOf(aid) : "",
+      minute:       minute,
+      added_time:   minute === null ? null : added,
+      minute_label: _goalMinuteLabel(g.minute, g.added_time),
+    });
+  });
+
+  // 時間の順に並べる。時間の無い得点（機能を足す前の試合）は入力順のまま後ろに置く
+  goals.forEach(function (g, i) { g._i = i; });
+  goals.sort(function (a, b) {
+    var d = _goalSortKey(a) - _goalSortKey(b);
+    return d !== 0 ? d : a._i - b._i;
+  });
+  goals.forEach(function (g) { delete g._i; });
+
+  var positions = {};
+  getSheetData("Players").forEach(function (p) {
+    positions[_str(p.player_id)] = _str(p.position);
+  });
+
+  var lineups = [];
+  _lineupRows().forEach(function (l) {
+    if (_str(l.match_id) !== matchId) return;
+    var pid = _str(l.player_id);
+    lineups.push({
+      team_id:   _str(l.team_id),
+      team_name: teamNames[_str(l.team_id)] || _str(l.team_id),
+      player_id: pid,
+      name:      nameOf(pid),
+      position:  positions[pid] || "",
+      role:      _str(l.role),
     });
   });
 
@@ -398,6 +617,7 @@ function getMatchDetail(token, payload) {
         forfeit_label: _forfeitLabel(_forfeitOf(m)),
       },
       goals: goals,
+      lineups: lineups,
       team_stats: teamStats,
       gk_stats: gkStats,
     },
@@ -413,9 +633,10 @@ function getMatchDetail(token, payload) {
  *
  * @param {Object} p        正規化済みの申請内容
  * @param {string} [selfId] 訂正時に自分自身を重複判定から除外する match_id
+ * @param {boolean} [strict] 出場選手と得点時間を必須にするか（申請は true、訂正は false）
  * @returns {string|null} エラーメッセージ。問題なければ null
  */
-function _validateMatchPayload(p, selfId) {
+function _validateMatchPayload(p, selfId, strict) {
   if (MATCH_STAGES.indexOf(p.stage) === -1) {
     return "stage が不正です: " + p.stage + "（許可: league / tournament / supercup）";
   }
@@ -498,6 +719,22 @@ function _validateMatchPayload(p, selfId) {
   // 得点者・アシストの所属確認
   var rosterOf = _rosterMembership(p.seasonId);
 
+  var lineupErr = _validateLineups(p, rosterOf, strict);
+  if (lineupErr) return lineupErr;
+  var timeErr = _validateGoalTimes(p, strict);
+  if (timeErr) return timeErr;
+
+  // 出場選手を入れたチームは、得点者・アシスト・GK をその中から選ぶ
+  var played = {};
+  var lineupTeams = {};
+  p.lineups.forEach(function (l) {
+    played[_pairKey(l.team_id, l.player_id)] = true;
+    lineupTeams[l.team_id] = true;
+  });
+  var notPlayed = function (teamId, playerId) {
+    return lineupTeams[teamId] && !played[_pairKey(teamId, playerId)];
+  };
+
   for (var j = 0; j < p.goals.length; j++) {
     var goal = p.goals[j];
 
@@ -510,6 +747,9 @@ function _validateMatchPayload(p, selfId) {
     if (!rosterOf[_pairKey(goal.team_id, goal.scorer_id)]) {
       return "得点者がそのチームに所属していません。";
     }
+    if (notPlayed(goal.team_id, goal.scorer_id)) {
+      return "得点者が出場選手に入っていません。先発か途中出場に入れてください。";
+    }
     if (goal.assist_id) {
       if (goal.assist_id === goal.scorer_id) {
         return "得点者とアシストが同じ選手になっています。";
@@ -519,6 +759,9 @@ function _validateMatchPayload(p, selfId) {
       }
       if (!rosterOf[_pairKey(goal.team_id, goal.assist_id)]) {
         return "アシスト者がそのチームに所属していません。";
+      }
+      if (notPlayed(goal.team_id, goal.assist_id)) {
+        return "アシスト者が出場選手に入っていません。先発か途中出場に入れてください。";
       }
     }
   }
@@ -558,10 +801,88 @@ function _validateMatchPayload(p, selfId) {
     if (!rosterOf[_pairKey(gk.team_id, gk.gk_player_id)]) {
       return "起用 GK がそのチームに所属していません。";
     }
+    if (notPlayed(gk.team_id, gk.gk_player_id)) {
+      return "起用 GK が出場選手に入っていません。先発か途中出場に入れてください。";
+    }
     if (gk.saves < 0) return "セーブ数に負の数は入力できません。";
   }
 
   return null;
+}
+
+/**
+ * 出場選手を検証する。問題なければ空文字。
+ *
+ * 先発はチームごとに lineup_starters 名（既定11）。途中出場の人数は決めない。
+ * 申請（strict）では両チームとも必須。訂正では、入れたチームだけ人数を確かめる。
+ *
+ * @param {Object} p
+ * @param {Object} rosterOf _rosterMembership の戻り
+ * @param {boolean} strict
+ * @returns {string}
+ */
+function _validateLineups(p, rosterOf, strict) {
+  var need = getConfigNumOr("lineup_starters", 11);
+  var seen = {};
+  var starters = {};
+  var has = {};
+
+  for (var i = 0; i < p.lineups.length; i++) {
+    var l = p.lineups[i];
+    if (l.team_id !== p.homeTeam && l.team_id !== p.awayTeam) {
+      return "出場選手の team_id が対戦チームのどちらでもありません。";
+    }
+    if (!l.player_id) return "出場選手を選んでください。";
+    if (LINEUP_ROLES.indexOf(l.role) === -1) return "出場の区分が不正です: " + l.role;
+    if (seen[l.player_id]) return "同じ選手が出場選手に2回入っています。";
+    seen[l.player_id] = true;
+    if (!rosterOf[_pairKey(l.team_id, l.player_id)]) {
+      return "出場選手がそのチームに所属していません。";
+    }
+    has[l.team_id] = true;
+    if (l.role === LINEUP_STARTER) starters[l.team_id] = (starters[l.team_id] || 0) + 1;
+  }
+
+  var sides = [[p.homeTeam, "ホーム"], [p.awayTeam, "アウェイ"]];
+  for (var k = 0; k < sides.length; k++) {
+    var tid = sides[k][0];
+    if (!strict && !has[tid]) continue;
+    var n = starters[tid] || 0;
+    if (n !== need) {
+      return sides[k][1] + "の先発が " + n + " 名です。" + need + " 名にしてください。";
+    }
+  }
+  return "";
+}
+
+/**
+ * 得点時間を検証する。問題なければ空文字。
+ *
+ * @param {Object} p
+ * @param {boolean} strict 申請では全得点に時間を求める
+ * @returns {string}
+ */
+function _validateGoalTimes(p, strict) {
+  for (var i = 0; i < p.goals.length; i++) {
+    var g = p.goals[i];
+    if (g.minute === "") {
+      if (g.added_time !== "") return "アディショナルタイムだけでなく、得点した分も入力してください。";
+      if (strict) return "得点時間（分）を入力してください。";
+      continue;
+    }
+    if (g.minute < 1 || g.minute > GOAL_MINUTE_MAX) {
+      return "得点時間は1〜" + GOAL_MINUTE_MAX + "分で入力してください。";
+    }
+    if (g.added_time === "") continue;
+    if (g.added_time < 0 || g.added_time > GOAL_ADDED_MAX) {
+      return "アディショナルタイムは0〜" + GOAL_ADDED_MAX + "分で入力してください。";
+    }
+    if (GOAL_ADDED_AT.indexOf(g.minute) === -1) {
+      return "アディショナルタイムは45分・90分（延長は105分・120分）の後にだけ付けられます（" +
+        g.minute + "+" + g.added_time + " になっています）。";
+    }
+  }
+  return "";
 }
 
 /**
@@ -603,10 +924,23 @@ function _normalizeMatchPayload(payload) {
   var awayTeam = _str(payload.away_team);
 
   var goals = (payload.goals || []).map(function (g) {
+    var minute = _str(g.minute) === "" ? "" : Math.floor(_num(g.minute));
+    var added = _str(g.added_time) === "" ? "" : Math.floor(_num(g.added_time));
+    if (added === 0) added = "";
     return {
-      team_id:   _str(g.team_id),
-      scorer_id: _str(g.scorer_id),
-      assist_id: _str(g.assist_id),
+      team_id:    _str(g.team_id),
+      scorer_id:  _str(g.scorer_id),
+      assist_id:  _str(g.assist_id),
+      minute:     minute,
+      added_time: added,
+    };
+  });
+
+  var lineups = (payload.lineups || []).map(function (l) {
+    return {
+      team_id:   _str(l.team_id),
+      player_id: _str(l.player_id),
+      role:      _str(l.role),
     };
   });
 
@@ -648,6 +982,7 @@ function _normalizeMatchPayload(payload) {
       homePk:    "",
       awayPk:    "",
       goals:     [],
+      lineups:   [],
       teamStats: [],
       gkStats:   [],
       forfeit:   forfeit,
@@ -669,6 +1004,7 @@ function _normalizeMatchPayload(payload) {
     homePk:    _str(payload.home_pk) === "" ? "" : Math.floor(_num(payload.home_pk)),
     awayPk:    _str(payload.away_pk) === "" ? "" : Math.floor(_num(payload.away_pk)),
     goals:     goals,
+    lineups:   lineups,
     teamStats: teamStats,
     gkStats:   gkStats,
   };
@@ -711,12 +1047,14 @@ function submitMatchResult(token, payload) {
   }
 
   return withLock(function () {
-    var err = _validateMatchPayload(p, null);
+    var err = _validateMatchPayload(p, null, true);
     if (err) return { ok: false, error: err };
     if (p.forfeit) {
       var colErr = _forfeitHeaderError();
       if (colErr) return { ok: false, error: colErr };
     }
+    var detailErr = _matchDetailSheetError(p);
+    if (detailErr) return { ok: false, error: detailErr };
 
     // 不戦は主催者の判定なので、登録した時点で承認済みにする
     var status = p.forfeit ? MATCH_APPROVED : MATCH_PENDING;
@@ -759,10 +1097,21 @@ function submitMatchResult(token, payload) {
 function _writeMatchChildren(matchId, p) {
   var goalRows = p.goals.map(function (g) {
     return {
+      match_id:   matchId,
+      team_id:    g.team_id,
+      scorer_id:  g.scorer_id,
+      assist_id:  g.assist_id,
+      minute:     g.minute,
+      added_time: g.added_time,
+    };
+  });
+
+  var lineupRows = (p.lineups || []).map(function (l) {
+    return {
       match_id:  matchId,
-      team_id:   g.team_id,
-      scorer_id: g.scorer_id,
-      assist_id: g.assist_id,
+      team_id:   l.team_id,
+      player_id: l.player_id,
+      role:      l.role,
     };
   });
 
@@ -789,6 +1138,7 @@ function _writeMatchChildren(matchId, p) {
   });
 
   _appendRowsBatch("MatchGoals", goalRows);
+  _appendRowsBatch("MatchLineups", lineupRows);
   _appendRowsBatch("MatchTeamStats", statRows);
   _appendRowsBatch("MatchGKStats", gkRows);
 }
@@ -801,7 +1151,9 @@ function _writeMatchChildren(matchId, p) {
  */
 function _deleteMatchChildren(matchId) {
   var total = 0;
-  ["MatchGoals", "MatchTeamStats", "MatchGKStats"].forEach(function (name) {
+  ["MatchGoals", "MatchLineups", "MatchTeamStats", "MatchGKStats"].forEach(function (name) {
+    // MatchLineups は setupAll を実行するまで無い
+    if (!getSpreadsheet().getSheetByName(name)) return;
     var sheet = getSheet(name);
     var values = sheet.getDataRange().getValues();
     if (values.length < 2) return;
@@ -906,12 +1258,15 @@ function correctMatch(token, payload) {
     // season_id は元の試合のものを正とする（付け替えは想定しない）
     p.seasonId = _str(m.season_id);
 
-    var err = _validateMatchPayload(p, matchId);
+    // 出場選手と得点時間は必須にしない。機能を足す前の試合を直せなくなるため
+    var err = _validateMatchPayload(p, matchId, false);
     if (err) return { ok: false, error: err };
     if (p.forfeit) {
       var colErr = _forfeitHeaderError();
       if (colErr) return { ok: false, error: colErr };
     }
+    var detailErr = _matchDetailSheetError(p);
+    if (detailErr) return { ok: false, error: detailErr };
 
     // 不戦に直したものは承認済みにする（主催者の判定なので、改めて承認を待たない）
     var nextStatus = _str(payload.status) || (p.forfeit ? MATCH_APPROVED : _str(m.status));

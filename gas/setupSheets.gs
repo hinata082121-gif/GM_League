@@ -285,6 +285,19 @@ function _getSheetDefinitions() {
         "team_id",    // string  得点したチーム
         "scorer_id",  // string  得点者 player_id
         "assist_id",  // string  アシスト者 player_id（無ければ空）
+        "minute",     // number  得点した分
+        "added_time", // number  AT の分（無ければ空）
+      ],
+    },
+    {
+      // §4.11.1 MatchLineups ─ 出場選手（先発・途中出場）
+      name: "MatchLineups",
+      spec: "SPEC.md §4.11.1",
+      headers: [
+        "match_id",   // string
+        "team_id",    // string
+        "player_id",  // string
+        "role",       // string  先発 / 途中出場
       ],
     },
     {
@@ -614,6 +627,7 @@ function _setupConfig() {
     ["win_points",                  3,           "勝利の勝点"],
     ["draw_points",                 1,           "引き分けの勝点"],
     ["min_matches_for_save_rate",   2,           "シュートセーブ率ランキングの最低出場試合数"],
+    ["lineup_starters",             11,          "試合報告の先発の人数（両チームとも）"],
   ];
 
   // 新規追加分のみを収集してバッチ書き込み（API 呼び出し1回）
