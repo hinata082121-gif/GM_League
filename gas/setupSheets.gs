@@ -629,6 +629,8 @@ function _setupConfig() {
     ["draw_points",                 1,           "引き分けの勝点"],
     ["min_matches_for_save_rate",   2,           "シュートセーブ率ランキングの最低出場試合数"],
     ["lineup_starters",             11,          "試合報告の先発の人数（両チームとも）"],
+    ["subs_max_league",             5,           "試合報告の交代の上限（リーグ戦・1チーム）"],
+    ["subs_max_cup",                6,           "試合報告の交代の上限（杯・スーパーカップ・1チーム）"],
   ];
 
   // 新規追加分のみを収集してバッチ書き込み（API 呼び出し1回）

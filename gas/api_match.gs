@@ -26,6 +26,8 @@
  *     得点者・アシスト・起用GK は出場選手の中から選ぶ
  *   - 途中出場の行は replaced_id（交代で退いた選手）を持つ。行の並びが交代した順。
  *     退く選手はその時点でピッチにいる選手（先発か、それより前に途中出場した選手）
+ *   - 交代は1チーム、リーグ戦 subs_max_league（既定5）人まで、
+ *     GMリーグ杯・GMスーパーカップ subs_max_cup（既定6）人まで
  *   - 得点時間は MatchGoals.minute / added_time（45+2 なら 45 と 2）
  *   - 申請（submitMatchResult）では出場選手と得点時間を必須にする。
  *     訂正（correctMatch）は入力が無くても通す。機能を足す前の試合を直せるようにするため
@@ -316,6 +318,11 @@ function getMatchOptions(token, payload) {
     own_goal_id:   OWN_GOAL_ID,
     forfeit_score: getConfigNumOr("forfeit_score", 3),
     lineup_starters: getConfigNumOr("lineup_starters", 11),
+    subs_max: {
+      league:     _subsMax(STAGE_LEAGUE),
+      tournament: _subsMax(STAGE_TOURNAMENT),
+      supercup:   _subsMax(STAGE_SUPERCUP),
+    },
     goal_minute_max: GOAL_MINUTE_MAX,
     goal_added_at:   GOAL_ADDED_AT,
     home_last_starters: [],
@@ -883,9 +890,17 @@ function _validateSubstitutions(p, strict) {
     if (l.role === LINEUP_STARTER) onPitch[_pairKey(l.team_id, l.player_id)] = true;
   });
 
+  var max = _subsMax(p.stage);
+  var count = {};
   for (var i = 0; i < p.lineups.length; i++) {
     var s = p.lineups[i];
     if (s.role !== LINEUP_SUB) continue;
+    count[s.team_id] = (count[s.team_id] || 0) + 1;
+    if (count[s.team_id] > max) {
+      var side = s.team_id === p.homeTeam ? "ホーム" : "アウェイ";
+      return side + "の交代が " + max + " 人を超えています。" +
+        _stageName(p.stage) + "の交代は1チーム " + max + " 人までです。";
+    }
     var inKey = _pairKey(s.team_id, s.player_id);
     if (!s.replaced_id) {
       if (strict) return "途中出場の選手と交代で退いた選手（OUT）を選んでください。";
@@ -902,6 +917,31 @@ function _validateSubstitutions(p, strict) {
     onPitch[inKey] = true;
   }
   return "";
+}
+
+/**
+ * 1チームが1試合で交代できる人数。
+ * リーグ戦は subs_max_league（既定5）、GMリーグ杯・GMスーパーカップは subs_max_cup（既定6）。
+ *
+ * @param {string} stage
+ * @returns {number}
+ */
+function _subsMax(stage) {
+  return stage === STAGE_LEAGUE
+    ? getConfigNumOr("subs_max_league", 5)
+    : getConfigNumOr("subs_max_cup", 6);
+}
+
+/**
+ * 大会の表示名（エラー文に使う）。
+ *
+ * @param {string} stage
+ * @returns {string}
+ */
+function _stageName(stage) {
+  if (stage === STAGE_TOURNAMENT) return "GMリーグ杯";
+  if (stage === STAGE_SUPERCUP) return "GMスーパーカップ";
+  return "リーグ戦";
 }
 
 /**

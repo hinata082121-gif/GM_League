@@ -456,6 +456,62 @@ t('訂正では退いた選手の無い途中出場も通す（古い入力）',
   eq(r.ok, true, r.error);
 });
 
+/** 控えを足す（交代の上限を試すため。既定の控えは3名） */
+function addBench(e, k, n) {
+  for (let i = 13; i < 13 + n; i++) {
+    const id = 'p' + k + '_' + i;
+    e.__addRow('Players', { player_id: id, name: id, position: 'MF', detail_position: 'CMF', age: 25, eligible: true });
+    e.__addRow('Rosters', { roster_id: 'r_' + id, season_id: 's2', team_id: 't_' + k, player_id: id, status: '在籍', acquisition_type: '初期', acquired_cost: 0 });
+  }
+}
+
+const benchIds = (k, n) => Array.from({ length: n }, (_, i) => 'p' + k + '_' + (10 + i));
+
+t('リーグ戦の交代は1チーム5人まで', () => {
+  const e = env();
+  addBench(e, 'A', 4);
+  let r = submit(e, { lineups: lineup('A', benchIds('A', 5)).concat(lineup('B')) });
+  eq(r.ok, true, r.error);
+
+  r = submit(e, { round: '2', lineups: lineup('A', benchIds('A', 6)).concat(lineup('B')) });
+  eq(r.ok, false);
+  ok(errOf(r).indexOf('リーグ戦の交代は1チーム 5 人まで') !== -1, r.error);
+  ok(errOf(r).indexOf('ホーム') !== -1, r.error);
+});
+
+t('GMスーパーカップの交代は1チーム6人まで', () => {
+  const e = env();
+  addBench(e, 'B', 5);
+  e.__addRow('SuperCup', { season_id: 's2', team_a: 't_A', team_b: 't_B', streamed: '', note: '' });
+  const sc = (n) => submit(e, { stage: 'supercup', round: '', lineups: lineup('A').concat(lineup('B', benchIds('B', n))) });
+  let r = sc(7);
+  eq(r.ok, false);
+  ok(errOf(r).indexOf('アウェイの交代') !== -1 && errOf(r).indexOf('GMスーパーカップの交代は1チーム 6 人まで') !== -1, r.error);
+  r = sc(6);
+  eq(r.ok, true, r.error);
+});
+
+t('交代の上限は Config で変えられ、画面にも大会ごとに渡す', () => {
+  const d = env();
+  eq([d._subsMax('league'), d._subsMax('tournament'), d._subsMax('supercup')], [5, 6, 6]);
+  // Config はリクエストの中で使い回すので、読む前に足す
+  const e = env();
+  e.__addRow('Config', { key: 'subs_max_league', value: 3, note: '' });
+  e.__addRow('Config', { key: 'subs_max_cup', value: 4, note: '' });
+  eq([e._subsMax('league'), e._subsMax('tournament'), e._subsMax('supercup')], [3, 4, 4]);
+  const o = e.getMatchOptions('A', { season_id: 's2', home_team: 't_A', away_team: 't_B' }).data;
+  eq(o.subs_max, { league: 3, tournament: 4, supercup: 4 });
+});
+
+t('訂正でも交代の上限を超えられない', () => {
+  const e = env();
+  addBench(e, 'A', 4);
+  const mid = submit(e).data.match_id;
+  const r = e.correctMatch('ORG', Object.assign({ match_id: mid }, payload({ lineups: lineup('A', benchIds('A', 6)).concat(lineup('B')) })));
+  eq(r.ok, false);
+  ok(errOf(r).indexOf('5 人まで') !== -1, r.error);
+});
+
 t('交代の列が無ければ申請を断る', () => {
   const e = env();
   const s = e.__store.MatchLineups;

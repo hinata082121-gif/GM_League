@@ -5143,6 +5143,26 @@ function substitutionChoices(teamId) {
   return result;
 }
 
+/**
+ * 1チームが1試合で交代できる人数。今選んでいる大会で決まる
+ * （リーグ戦5人、GMリーグ杯・GMスーパーカップ6人。Config で変えられる）。
+ *
+ * @returns {number}
+ */
+function subsMaxNow() {
+  const stage = document.getElementById('mt-stage').value || 'league';
+  const m = matchOptions && matchOptions.subs_max;
+  if (m && m[stage]) return m[stage];
+  return stage === 'league' ? 5 : 6;
+}
+
+/** 今選んでいる大会の名前（交代の上限の案内に使う） */
+function matchStageName() {
+  const sel = document.getElementById('mt-stage');
+  const opt = sel.options[sel.selectedIndex];
+  return opt ? opt.text : 'この大会';
+}
+
 /** 新しい交代の行で IN に選べる選手が残っているか */
 function hasBenchLeft(teamId) {
   const st = lineupStateOf(teamId);
@@ -5217,12 +5237,16 @@ function subSideHtml(teamId, teamName) {
         </label>
       </div>`).join('');
 
-  const benchLeft = hasBenchLeft(teamId);
+  const max = subsMaxNow();
+  const full = st.subs.length >= max;
+  const canAdd = !full && hasBenchLeft(teamId);
+  const count = '<span class="' + (st.subs.length > max ? 'is-over' : '') + '">交代 ' + st.subs.length + '/' + max + '</span>';
   return `
     <div class="lineup-side" data-team="${esc(teamId)}">
-      ${head(st.subs.length ? '交代 ' + st.subs.length + ' 人' : '交代なし')}
+      ${head(count)}
       ${rows ? '<div class="sub-list">' + rows + '</div>' : ''}
-      <button type="button" class="btn btn-secondary btn-sm sub-add" data-team="${esc(teamId)}"${benchLeft ? '' : ' disabled'}>＋ 交代を追加</button>
+      <button type="button" class="btn btn-secondary btn-sm sub-add" data-team="${esc(teamId)}"${canAdd ? '' : ' disabled'}>＋ 交代を追加</button>
+      ${full ? '<span class="muted note-sm sub-full">' + esc(matchStageName()) + 'の交代は ' + max + ' 人までです。</span>' : ''}
     </div>`;
 }
 
@@ -5237,6 +5261,7 @@ function onSubClick(e) {
   const st = lineupStateOf(btn.dataset.team);
 
   if (btn.classList.contains('sub-add')) {
+    if (st.subs.length >= subsMaxNow()) return;
     st.subs.push({ out: '', in: '' });
   } else if (btn.classList.contains('sub-remove')) {
     st.subs.splice(Number(btn.dataset.idx), 1);
@@ -5269,10 +5294,16 @@ function onSubChange(e) {
  */
 function substitutionError() {
   const t = currentMatchTeams();
+  const max = subsMaxNow();
   for (const [tid, name] of [[t.home, t.homeName], [t.away, t.awayName]]) {
     if (!tid) continue;
     substitutionChoices(tid);
     const subs = lineupStateOf(tid).subs;
+    // 大会を選び直して上限が下がった場合（杯で6人入れてからリーグ戦に変えたなど）
+    if (subs.length > max) {
+      return name + 'の交代が ' + subs.length + ' 人です。' + matchStageName() + 'の交代は ' + max +
+        ' 人までなので、行を削除してください。';
+    }
     for (let i = 0; i < subs.length; i++) {
       const where = name + 'の交代 ' + (i + 1) + ' で、';
       if (!subs[i].out) return where + '退いた選手（OUT）が選ばれていません。使わない行は削除してください。';
